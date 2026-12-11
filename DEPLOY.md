@@ -79,7 +79,7 @@ Create a second project from this repo (e.g. `knowledge-lock-app`) and add the d
 | `NEXT_PUBLIC_SITE_URL` | `https://guidedorchestration.com` |
 | `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY` | Needed from phase 2 (model review) |
 | `KL_ORG_HOURLY_LIMIT` | Optional. AI calls per organisation per hour (default 300) |
-| `CRON_SECRET` | Any long random string (`openssl rand -hex 32`). Vercel sends it to the daily job in `vercel.json` (`/api/cron/daily`), which deletes organisations 30 days after an owner closes them and emails owners one getting-started reminder. Without it, the job does nothing |
+| `CRON_SECRET` | Any long random string (`openssl rand -hex 32`). Vercel sends it to the daily job in `vercel.json` (`/api/cron/daily`), which deletes organisations 30 days after an owner closes them, emails owners one getting-started reminder and, on Mondays, emails `KL_ADMIN_EMAILS` a digest of pending access requests with draft replies (written with `ANTHROPIC_API_KEY`). Without it, the job does nothing |
 | `KL_API_HOURLY_LIMIT`, `KL_API_DAILY_LIMIT` | Optional. Agent API requests per key per hour (default 1000) and per organisation per day (default 10000) |
 | `KL_SECRETS_KEY` | Recommended. A long random string (`openssl rand -hex 32`) used to encrypt Slack and Teams webhook links and Jira API tokens. If unset, a key derived from `KL_AUTHORITY_PRIVATE_KEY` is used. Changing it means owners must reconnect their channels |
 | `KL_SUPPORT_EMAIL` | Optional. The help address shown in the in-app guide (default `hello@guidedorchestration.com`) |
