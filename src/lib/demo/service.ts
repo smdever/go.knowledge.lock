@@ -1,4 +1,3 @@
-import { createHmac } from "node:crypto";
 import {
   computeCanonicalPayloadHash,
   createKnowledgeLock,
@@ -10,6 +9,7 @@ import {
   type KnowledgePayload,
   type VerificationResult,
 } from "@/lib/protocol";
+import { ipKey } from "@/lib/ipkey";
 import { getAuthorityKey } from "./authority";
 import { callModelJson } from "./models/call";
 import { ASK_SCHEMA, DRIFT_SCHEMA, FIX_SCHEMA, REVIEW_SCHEMA } from "./models/schemas";
@@ -55,13 +55,6 @@ export const MAX_WORK_ITEM = 4000;
 export const newId = () => crypto.randomUUID().replace(/-/g, "").slice(0, 16);
 
 // ---------- Rate limiting (model calls) ----------
-
-/**
- * IP addresses are never stored as-is: the usage key holds a keyed hash that changes every day,
- * and usage rows are deleted after 48 hours (see the privacy notice).
- */
-const ipKey = (ip: string, day: string) =>
-  createHmac("sha256", process.env.KL_IP_SALT || "kl-demo-ip-salt").update(`${day}:${ip}`).digest("base64url").slice(0, 22);
 
 export async function chargeModelCalls(ip: string, calls: number): Promise<void> {
   const day = new Date().toISOString().slice(0, 10);
