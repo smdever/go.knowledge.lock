@@ -42,6 +42,7 @@ import {
 } from "@/lib/demo/service";
 import { postgresStore } from "@/lib/demo/store/postgres";
 import type { DemoRecord, FixSuggestion, ProviderId, RecordView } from "@/lib/demo/types";
+import type postgres from "postgres";
 import type { AppUser } from "./auth";
 import { appDb } from "./db";
 import { noticeEmail, sendEmail } from "./email";
@@ -115,8 +116,16 @@ async function loadRecord(id: string): Promise<AppRecord | null> {
   return row?.data ?? null;
 }
 
-async function saveRecord(r: AppRecord): Promise<void> {
-  const db = await appDb();
+/** Reads a record again inside a transaction and holds its row until the transaction ends. */
+async function loadRecordForUpdate(tx: postgres.TransactionSql, id: string): Promise<AppRecord | null> {
+  const [row] = await tx<{ data: AppRecord }[]>`SELECT data FROM kl_app_records WHERE id = ${id} FOR UPDATE`;
+  return row?.data ?? null;
+}
+
+const WORDING_CHANGED = "The wording changed while you were signing. Please read it again and sign again.";
+
+async function saveRecord(r: AppRecord, tx?: postgres.TransactionSql): Promise<void> {
+  const db = tx ?? (await appDb());
   const data = db.json(r as never);
   await db`
     INSERT INTO kl_app_records (id, org_id, kind, status, created_by, lock_id, data, updated_at)
@@ -462,25 +471,37 @@ export async function createRecord(
 }
 
 export async function updateRecord(user: AppUser, id: string, input: { requirements?: unknown; fix?: unknown }): Promise<AppRecord> {
-  const { record } = await recordFor(user, id, "edit");
-  assertDraft(record);
-  const org = await getOrg(record.orgId);
+  const { record: loaded } = await recordFor(user, id, "edit");
+  assertDraft(loaded);
+  const org = await getOrg(loaded.orgId);
   const statements = parseStatements(input.requirements, MAX_CLAIMS, `Keep it to ${MAX_CLAIMS} lines.`);
-  const prefix = prefixFor(record.kind);
+  const prefix = prefixFor(loaded.kind);
   const claims = statements.map((statement, i) => ({ id: `${prefix}${i + 1}`, statement }));
-  record.resolutions = [...(record.resolutions ?? []), ...resolvedBy(record, statements, fixHint(input.fix))].slice(-10);
-  const policyLockId = (record.payload.metadata?.policyLockId as string | undefined) ?? org.policyLockId;
-  record.payload = buildPayload(record, org.name, record.payload.title, claims, policyLockId);
-  const hash = await computeCanonicalPayloadHash(record.payload);
-  if (hash !== record.payloadHash) {
-    // New wording: every review and sign-off has to be given again.
-    record.payloadHash = hash;
-    record.attestations = [];
-    record.modelReviews = [];
-  }
-  record.updatedAt = Date.now();
-  await saveRecord(record);
-  return record;
+  // The edit is made to a fresh copy, read and held inside the transaction, so sign-offs saved meanwhile aren't lost.
+  const db = await appDb();
+  let saved!: AppRecord;
+  await db.begin(async (tx) => {
+    const record = await loadRecordForUpdate(tx, id);
+    if (!record) throw new DemoError("Record not found.", 404);
+    assertDraft(record);
+    if (record.payloadHash !== loaded.payloadHash) {
+      throw new DemoError("The wording changed while you were editing. Reload the record and make your change again.", 409);
+    }
+    record.resolutions = [...(record.resolutions ?? []), ...resolvedBy(record, statements, fixHint(input.fix))].slice(-10);
+    const policyLockId = (record.payload.metadata?.policyLockId as string | undefined) ?? org.policyLockId;
+    record.payload = buildPayload(record, org.name, record.payload.title, claims, policyLockId);
+    const hash = await computeCanonicalPayloadHash(record.payload);
+    if (hash !== record.payloadHash) {
+      // New wording: every review and sign-off has to be given again.
+      record.payloadHash = hash;
+      record.attestations = [];
+      record.modelReviews = [];
+    }
+    record.updatedAt = Date.now();
+    await saveRecord(record, tx);
+    saved = record;
+  });
+  return saved;
 }
 
 // ---------- AI review and fixes ----------
@@ -614,7 +635,7 @@ export async function signOffRequest(user: AppUser, id: string, input: SignOffIn
 }
 
 export async function signOff(user: AppUser, id: string, input: SignOffInput & { timestamp?: unknown; passkey?: unknown }): Promise<AppRecord> {
-  const { record } = await recordFor(user, id, "read");
+  const { record: loaded } = await recordFor(user, id, "read");
   const signed = input.passkey !== undefined && input.passkey !== null;
   let timestamp = Date.now();
   if (signed) {
@@ -623,17 +644,28 @@ export async function signOff(user: AppUser, id: string, input: SignOffInput & {
       throw new DemoError("That sign-off took too long. Please sign again.", 409);
     }
     timestamp = t;
-  } else if (record.requirePasskeys || (await hasPasskey(user.id))) {
+  } else if (loaded.requirePasskeys || (await hasPasskey(user.id))) {
     // Anyone with a passkey always signs with it, so an unsigned sign-off can't be slipped in for them.
-    throw new DemoError(record.requirePasskeys && !(await hasPasskey(user.id)) ? PASSKEY_NEEDED : "Sign with your passkey.", 403);
+    throw new DemoError(loaded.requirePasskeys && !(await hasPasskey(user.id)) ? PASSKEY_NEEDED : "Sign with your passkey.", 403);
   }
-  const { attestation, name, comment } = await draftSignOff(user, record, input, timestamp);
+  const { attestation, name, comment } = await draftSignOff(user, loaded, input, timestamp);
   if (signed) attestation.personalSignature = await verifySigning(user.id, attestation, input.passkey);
 
-  record.attestations = record.attestations.filter((a) => !(a.attestorType === "human" && a.role === signerKey(user.id)));
-  record.attestations.push(attestation);
-  record.updatedAt = Date.now();
-  await saveRecord(record);
+  // Passkey checks are done. The save reads the record again and holds it, so a second signer or an edit
+  // in between can't be overwritten, and a sign-off for wording that has since changed is refused.
+  const db = await appDb();
+  let record!: AppRecord;
+  await db.begin(async (tx) => {
+    const fresh = await loadRecordForUpdate(tx, id);
+    if (!fresh) throw new DemoError("Record not found.", 404);
+    assertDraft(fresh);
+    if (fresh.payloadHash !== attestation.subjectHash) throw new DemoError(WORDING_CHANGED, 409);
+    fresh.attestations = fresh.attestations.filter((a) => !(a.attestorType === "human" && a.role === signerKey(user.id)));
+    fresh.attestations.push(attestation);
+    fresh.updatedAt = Date.now();
+    await saveRecord(fresh, tx);
+    record = fresh;
+  });
   await audit(record.orgId, user, attestation.decision === "APPROVE" ? "record.approved" : "record.objected", record.id, {
     version: record.version,
     ...(comment ? { comment } : {}),
@@ -673,16 +705,21 @@ export async function withdrawPasskeySignOffs(userId: string, credentialId: stri
   const rows = await db<{ data: AppRecord }[]>`
     SELECT r.data FROM kl_app_records r JOIN kl_members m ON m.org_id = r.org_id AND m.user_id = ${userId}
     WHERE r.status = 'draft'`;
+  const made = (a: Attestation) => a.role === signerKey(userId) && a.personalSignature?.credentialId === credentialId;
   let n = 0;
-  for (const { data: record } of rows) {
-    const keep = record.attestations.filter(
-      (a) => !(a.role === signerKey(userId) && a.personalSignature?.credentialId === credentialId)
-    );
-    if (keep.length === record.attestations.length) continue;
-    record.attestations = keep;
-    record.updatedAt = Date.now();
-    await saveRecord(record);
-    n++;
+  for (const { data: listed } of rows) {
+    if (!listed.attestations.some(made)) continue;
+    // Read each record again and hold it while the sign-offs are taken out, so nothing saved meanwhile is lost.
+    await db.begin(async (tx) => {
+      const record = await loadRecordForUpdate(tx, listed.id);
+      if (!record || record.status !== "draft") return;
+      const keep = record.attestations.filter((a) => !made(a));
+      if (keep.length === record.attestations.length) return;
+      record.attestations = keep;
+      record.updatedAt = Date.now();
+      await saveRecord(record, tx);
+      n++;
+    });
   }
   return n;
 }
