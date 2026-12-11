@@ -1,7 +1,7 @@
 import { databaseUrl, ensureSchema, markSchema, schemaIsCurrent, sql } from "@/lib/demo/store/postgres";
 
 /** Bump when the statements below change (see schemaIsCurrent). */
-const APP_SCHEMA_VERSION = 9;
+const APP_SCHEMA_VERSION = 10;
 
 const g = globalThis as unknown as { __klAppSchema?: Promise<void> };
 
@@ -151,6 +151,8 @@ export async function appDb() {
           org_id text
         )`;
       await db`CREATE INDEX IF NOT EXISTS kl_access_requests_status ON kl_access_requests (status, created_at DESC)`;
+      // Requests no longer keep an IP hash. Clear the ones stored before.
+      await db`UPDATE kl_access_requests SET ip_hash = NULL WHERE ip_hash IS NOT NULL`;
       // Jira Cloud: one connection per organisation (API token and webhook secret encrypted), and linked issues.
       await db`
         CREATE TABLE IF NOT EXISTS kl_jira (
