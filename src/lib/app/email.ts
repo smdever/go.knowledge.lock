@@ -1,3 +1,4 @@
+import { longDate } from "./orgs";
 import { ROLE_HELP, withArticle, type Role } from "./roles";
 
 /** Product emails go through Resend's HTTP API. Without RESEND_API_KEY they're logged instead. */
@@ -79,4 +80,58 @@ export function noticeEmail(p: { subject: string; heading: string; lines: string
   <p style="margin:20px 0"><a href="${esc(p.url)}" style="display:inline-block;background:#b8442a;color:#fff;text-decoration:none;font-weight:600;padding:10px 18px;border-radius:8px">${esc(p.cta)}</a></p>
   <p style="color:#5b6b7f;font-size:13px">${esc(footer)}</p></div>`;
   return { subject: p.subject, html, text };
+}
+
+export interface DigestItem {
+  name: string;
+  email: string;
+  company: string;
+  title: string;
+  message: string;
+  createdAt: Date;
+  /** A suggested reply, or null when it couldn't be written. */
+  draft: string | null;
+}
+
+/** The Monday digest for admins: every pending access request, oldest first, each with a draft reply. */
+export function accessDigestEmail(items: DigestItem[], url: string) {
+  const n = items.length;
+  const subject = `${n} access request${n === 1 ? "" : "s"} waiting for a reply`;
+  const heading = `${n} pending access request${n === 1 ? "" : "s"}, oldest first`;
+  const footer = "Knowledge Lock, Guided Orchestration. Sent on Mondays to the admins. Nothing has been sent to the people who asked.";
+  const who = (r: DigestItem) => `${r.name}${r.title ? `, ${r.title}` : ""} at ${r.company}`;
+  const text = [
+    heading,
+    ...items.map((r) =>
+      [
+        `${who(r)} (${r.email})`,
+        `Received ${longDate(r.createdAt)}`,
+        r.message ? `"${r.message}"` : "No message.",
+        r.draft ? `Draft reply:\n${r.draft}` : "No draft reply this time.",
+      ].join("\n")
+    ),
+    `Open Admin: ${url}`,
+    `— ${footer}`,
+  ].join("\n\n");
+  const para = (s: string) => esc(s).replace(/\n/g, "<br>");
+  const html = `<div style="font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;max-width:560px;color:#293241;font-size:15px;line-height:1.6">
+  <p style="font-size:17px;font-weight:600;margin:0 0 16px">${esc(heading)}</p>
+  ${items
+    .map(
+      (r) => `<div style="border-top:1px solid #e3e7ec;padding:14px 0">
+    <p style="margin:0;font-weight:600">${esc(who(r))}</p>
+    <p style="margin:0 0 8px;color:#5b6b7f;font-size:14px"><a href="mailto:${esc(r.email)}" style="color:#5b6b7f">${esc(r.email)}</a> · Received ${esc(longDate(r.createdAt))}</p>
+    <p style="margin:0 0 10px">${r.message ? `&ldquo;${para(r.message)}&rdquo;` : "No message."}</p>
+    ${
+      r.draft
+        ? `<p style="margin:0 0 4px;color:#5b6b7f;font-size:13px;font-weight:600">Draft reply</p>
+    <div style="border-left:3px solid #b8442a;padding:4px 0 4px 12px">${para(r.draft)}</div>`
+        : `<p style="margin:0;color:#5b6b7f;font-size:13px">No draft reply this time.</p>`
+    }
+  </div>`
+    )
+    .join("")}
+  <p style="margin:20px 0"><a href="${esc(url)}" style="display:inline-block;background:#b8442a;color:#fff;text-decoration:none;font-weight:600;padding:10px 18px;border-radius:8px">Open Admin</a></p>
+  <p style="color:#5b6b7f;font-size:13px">${esc(footer)}</p></div>`;
+  return { subject, html, text };
 }
