@@ -1,5 +1,6 @@
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { chargeUsage, DemoError } from "@/lib/demo/service";
+import { ipKey } from "@/lib/ipkey";
 import { appUrl } from "@/lib/mode";
 import type { AppUser } from "./auth";
 import { appDb } from "./db";
@@ -36,9 +37,9 @@ export async function submitAccessRequest(
   const message = typeof input.message === "string" ? input.message.trim().slice(0, 1000) : "";
   if (!name) throw new AppError("Enter your name.");
   if (!company) throw new AppError("Enter your organisation's name.");
-  const ipHash = createHash("sha256").update(`kl-access:${ip}`).digest("hex").slice(0, 32);
   try {
-    await chargeUsage(`access:${ipHash}`, 1, {
+    // The same keyed, daily-changing hash as the demo. It's only used as a rate-limit key, never stored with the request.
+    await chargeUsage(`access:${ipKey(ip)}`, 1, {
       perHour: 5,
       perDay: 200,
       dayKey: "access-requests",
@@ -56,12 +57,12 @@ export async function submitAccessRequest(
     SELECT id FROM kl_access_requests WHERE email = ${email} AND status = 'pending' LIMIT 1`;
   if (existing) {
     await db`UPDATE kl_access_requests SET name = ${name}, company = ${company}, title = ${title}, message = ${message},
-               ip_hash = ${ipHash}, created_at = now() WHERE id = ${existing.id}`;
+               created_at = now() WHERE id = ${existing.id}`;
     return;
   }
   const id = `req_${randomUUID().replace(/-/g, "").slice(0, 16)}`;
-  await db`INSERT INTO kl_access_requests (id, name, email, company, title, message, ip_hash)
-           VALUES (${id}, ${name}, ${email}, ${company}, ${title}, ${message}, ${ipHash})`;
+  await db`INSERT INTO kl_access_requests (id, name, email, company, title, message)
+           VALUES (${id}, ${name}, ${email}, ${company}, ${title}, ${message})`;
 
   const admins = (process.env.KL_ADMIN_EMAILS || "").split(",").map((e) => e.trim()).filter(Boolean);
   const mail = noticeEmail({
