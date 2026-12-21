@@ -83,13 +83,13 @@ export default async function Home() {
           <h2 className="mt-2 text-xl font-bold tracking-tight">Want to use it with your own team?</h2>
           <p className="mt-2 text-[15px] leading-relaxed text-ink/75">
             This demo uses a fictional bank and lets you act for everyone. The Knowledge Lock app at app.knowledge-lock.com is for
-            real organisations: each person signs in and signs off for themselves, with an optional passkey, Slack and Teams
-            notices, and an API for your own AI agents. It&apos;s open to a small group of design partners.
+            real organisations: each person signs in and signs off for themselves, with optional passkeys, Jira, Slack and Teams
+            notices, and a read-only REST API and MCP server for your AI agents. Start a 14-day free trial with your work email — no card required.
           </p>
         </div>
         <div className="flex shrink-0 flex-wrap items-center gap-3">
-          <a href={`${APP_URL}/request-access`} className="inline-flex items-center rounded-lg bg-accent px-5 py-2.5 text-sm font-semibold text-on-accent hover:bg-accent-hover">
-            Request access
+          <a href={`${APP_URL}/get-started`} className="inline-flex items-center rounded-lg bg-accent px-5 py-2.5 text-sm font-semibold text-on-accent hover:bg-accent-hover">
+            Start free trial
           </a>
           <a href={`${APP_URL}/signin`} className="text-sm font-semibold text-steel hover:text-ink">
             Sign in to the app

@@ -325,18 +325,18 @@ export default function LockScreens({
               <div className="mt-8 rounded-2xl border border-accent/35 bg-accent/[0.06] p-5 sm:p-6">
                 <h2 className="text-lg font-semibold">That&apos;s Knowledge Lock. Now try it for real.</h2>
                 <p className="mt-1 max-w-[62ch] text-[15px] leading-relaxed text-ink/75">
-                  In the app, your own team signs in and each person signs off for themselves, with an optional passkey. You
-                  also get Slack and Teams notices, and an API so your AI agents work from what you locked.
+                  In the app, your own team signs in and each person signs off for themselves, with optional passkeys, Jira,
+                  Slack and Teams notices, plus a REST API and MCP server so your AI agents work from what you locked.
                 </p>
                 <div className="mt-4 flex flex-wrap items-center gap-x-5 gap-y-3">
-                  <a href={`${APP_URL}/request-access`} className="inline-flex items-center rounded-lg bg-accent px-4 py-2 text-sm font-semibold text-on-accent hover:bg-accent-hover">
-                    Request access
+                  <a href={`${APP_URL}/get-started`} className="inline-flex items-center rounded-lg bg-accent px-4 py-2 text-sm font-semibold text-on-accent hover:bg-accent-hover">
+                    Start 14-day free trial
                   </a>
                   <a href={`${APP_URL}/signin`} className="text-sm font-semibold text-steel hover:text-ink">
                     Sign in to the app
                   </a>
-                  <a href={`${SITE_URL}/#get-started`} className="text-sm font-semibold text-steel hover:text-ink">
-                    Talk to us about a pilot
+                  <a href={`${SITE_URL}/?enquiry=enterprise#get-started`} className="text-sm font-semibold text-steel hover:text-ink">
+                    Talk to us about Enterprise
                   </a>
                 </div>
               </div>

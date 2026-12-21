@@ -25,7 +25,8 @@ const SECTIONS = [
   ["archive", "Archiving and retiring"],
   ["use", "Using a locked record"],
   ["passkeys", "Signing with a passkey"],
-  ["api", "Connecting your own AI agents"],
+  ["api", "API & MCP for AI agents"],
+  ["billing", "Plans, AI credits & billing"],
   ["leaving", "Downloading, leaving and closing"],
   ["emails", "Emails you'll get"],
   ["jira", "Jira"],
@@ -41,7 +42,7 @@ export default async function GuidePage() {
     <div className="max-w-3xl">
       <p className="text-sm font-semibold text-accent">Guide</p>
       <h1 className="mt-2 text-3xl font-semibold tracking-tight">How Knowledge Lock works</h1>
-      <p className="mt-3 text-[15px] leading-relaxed text-ink/75">A five-minute read for everyone taking part in the pilot.</p>
+      <p className="mt-3 text-[15px] leading-relaxed text-ink/75">A five-minute guide to getting your team and AI agents working from signed-off records.</p>
 
       <nav aria-label="On this page" className="mt-6 flex flex-wrap gap-x-4 gap-y-1.5 text-sm">
         {SECTIONS.map(([id, label]) => (
@@ -189,16 +190,34 @@ export default async function GuidePage() {
         <li>Removing a passkey withdraws the sign-offs it made on records that aren&apos;t locked yet, so you&apos;d sign those again.</li>
       </ul>
 
-      <H2 id="api">Connecting your own AI agents</H2>
+      <H2 id="api">API &amp; MCP for AI agents</H2>
       <P>
-        Owners can create API keys under <strong>API</strong>. Your own systems and AI agents can then read your locked records,
-        check they haven&apos;t changed, ask questions of them and check work against them. The API can&apos;t change or sign
-        anything. See the{" "}
+        Owners can create API keys under <strong>API keys</strong>. Your own systems and AI agents can connect over either
+        our read-only REST API (<code>/api/v1/…</code>) or our Model Context Protocol (MCP) server (<code>/api/mcp</code>)
+        using <code>Authorization: Bearer kl_live_…</code>. Agents can list and read locked records, read your policy, ask
+        questions answered only from them, and check their work for drift. Neither endpoint can edit or sign anything. See the{" "}
         <a href={`${SITE_URL}/docs/knowledge-lock-api`} className="text-steel underline hover:text-ink">
-          API documentation
+          API &amp; MCP documentation
         </a>
         .
       </P>
+
+      <H2 id="billing">Plans, AI credits &amp; billing</H2>
+      <ul className="mt-3 list-disc space-y-2 pl-5 text-[15px] leading-relaxed text-ink/80">
+        <li>
+          <strong>AI credits:</strong> a full 3-model AI review uses 3 credits; asking the agent, checking a ticket or Jira
+          issue for drift, or asking for a suggested fix uses 1 credit.
+        </li>
+        <li>
+          <strong>Overage safety cap:</strong> on paid plans, owners can set a monthly overage cap on the{" "}
+          <Link href="/app/billing" className="font-semibold text-steel hover:text-ink">Billing</Link> page — including{" "}
+          <code>0</code> for a hard stop at 100% of included credits. Owners are emailed at 80%, 100% and when the cap is reached.
+        </li>
+        <li>
+          <strong>Your locked records always stay verifiable:</strong> if a trial ends or a plan is cancelled, the workspace
+          switches to read-only. Locked records remain readable, verifiable in your browser, and exportable.
+        </li>
+      </ul>
 
       <H2 id="leaving">Downloading, leaving and closing</H2>
       <ul className="mt-3 list-disc space-y-2 pl-5 text-[15px] leading-relaxed text-ink/80">
@@ -261,8 +280,8 @@ export default async function GuidePage() {
         <li>Your organisation&apos;s records are only visible to its members.</li>
         <li>The text of a record is sent to Anthropic, OpenAI and Google so their models can review it.</li>
         <li>
-          During the pilot, please don&apos;t enter customers&apos; personal data, health or other sensitive personal information,
-          passwords or secrets.
+          Please don&apos;t enter sensitive personal data, health records, payment card details, passwords or secrets into
+          record text, in line with our terms.
         </li>
         <li>Locked records and the activity log can&apos;t be edited. When an owner closes the organisation, everything is deleted after 30 days.</li>
         <li>
@@ -273,8 +292,8 @@ export default async function GuidePage() {
 
       <H2 id="help">Getting help</H2>
       <P>
-        Email <a href={`mailto:${SUPPORT_EMAIL}`} className="font-semibold text-steel hover:text-ink">{SUPPORT_EMAIL}</a>. Feedback
-        is the point of the pilot, so tell us anything that&apos;s confusing, slow or missing.
+        Email <a href={`mailto:${SUPPORT_EMAIL}`} className="font-semibold text-steel hover:text-ink">{SUPPORT_EMAIL}</a> with
+        questions, bug reports or feedback.
       </P>
     </div>
   );

@@ -1,4 +1,4 @@
-export * from "./types";
+export type * from "./types";
 export * from "./canonicalize";
 export * from "./crypto";
 export * from "./consensus";

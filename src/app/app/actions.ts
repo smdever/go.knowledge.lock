@@ -1,29 +1,35 @@
 "use server";
 
+import { createHmac } from "node:crypto";
 import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { appUrl } from "@/lib/mode";
+import { postgresStore } from "@/lib/demo/store/postgres";
 import { DEV_COOKIE, devAuthEnabled, devSessionValue, getUser, safeNext, supabaseConfig, supabaseServer } from "@/lib/app/auth";
 import { getContext, ORG_COOKIE } from "@/lib/app/context";
 import { inviteEmail, sendEmail } from "@/lib/app/email";
 import { createApiKey, revokeApiKey } from "@/lib/app/apikeys";
 import {
   acceptInvite,
+  adminSetOrgPlan,
   AppError,
   changeRole,
   checkEmail,
   createInvite,
   createOrganisation,
+  createSelfServeOrganisation,
   isAdmin,
   mayRequestSignIn,
   removeMember,
   revokeInvite,
-  ROLE_LABEL,
   saveProfile,
   setRequirePasskeys,
   type Role,
 } from "@/lib/app/orgs";
+import { isCurrency, isPaidPlanId, type Currency, type PaidPlanId } from "@/lib/app/plans";
+import { checkWorkEmail, claimTrialForEmail, isTrialEligible } from "@/lib/app/work-email";
+import { verifyTurnstile } from "@/lib/app/turnstile";
 import { removePasskey } from "@/lib/app/passkeys";
 import { addChannel, checkSlackId, removeChannel, testChannel } from "@/lib/app/channels";
 import { connectJira, disconnectJira, setAutoCheck } from "@/lib/app/jira";
@@ -33,12 +39,15 @@ import { withdrawPasskeySignOffs } from "@/lib/app/records";
 import { dismissOnboarding } from "@/lib/app/onboarding";
 import { deleteAccount, leaveOrganisation } from "@/lib/app/account";
 import { cancelClosure, closeOrganisation } from "@/lib/app/closure";
+import { createBillingPortalSession, createCheckoutSession, updateOverageCap } from "@/lib/app/billing";
 
 export interface FormState {
   error?: string;
   message?: string;
   link?: string;
   sentTo?: string;
+  next?: string;
+  trialUnavailable?: boolean;
 }
 
 const str = (fd: FormData, key: string) => {
@@ -69,16 +78,36 @@ async function baseUrl(): Promise<string> {
 const cookieOptions = { httpOnly: true, sameSite: "lax" as const, secure: process.env.NODE_ENV === "production", path: "/" };
 const YEAR = 60 * 60 * 24 * 365;
 
-// ---------- Sign in and out ----------
+async function clientIp(): Promise<string> {
+  const h = await headers();
+  return h.get("x-forwarded-for")?.split(",")[0]?.trim() || h.get("x-real-ip") || "local";
+}
+
+function hashKey(prefix: string, value: string): string {
+  const salt = process.env.KL_IP_SALT || process.env.KL_AUTHORITY_PRIVATE_KEY || "kl-auth-salt";
+  return createHmac("sha256", salt).update(`${prefix}:${value}`).digest("hex").slice(0, 24);
+}
+
+async function checkAuthLimit(key: string, max: number, message: string): Promise<void> {
+  const count = await postgresStore.incrementUsage(key, 1);
+  if (count > max) throw new AppError(message, 429, "rate_limited");
+}
+
+// ---------- Sign in, self-serve signup and out ----------
 
 export async function requestSignInLink(_prev: FormState, fd: FormData): Promise<FormState> {
   return attempt(async () => {
     const email = checkEmail(str(fd, "email"));
     const next = safeNext(str(fd, "next"));
+    const ip = await clientIp();
     if (devAuthEnabled()) {
       (await cookies()).set(DEV_COOKIE, devSessionValue(email), cookieOptions);
       redirect(next);
     }
+    await verifyTurnstile(fd.get("cf-turnstile-response"), ip);
+    const hour = new Date().toISOString().slice(0, 13);
+    await checkAuthLimit(`auth-ip:${hashKey("ip", ip)}:${hour}`, 10, "Too many sign-in attempts from this network. Please wait a little and try again.");
+    await checkAuthLimit(`auth-em:${hashKey("em", email)}:${hour}`, 5, "We've already sent several sign-in emails to that address. Check your inbox or wait an hour.");
     if (!supabaseConfig()) {
       console.error("[knowledge-lock] sign-in needs SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY (or the NEXT_PUBLIC_ versions)");
       throw new AppError("Sign-in isn't configured yet.");
@@ -96,7 +125,133 @@ export async function requestSignInLink(_prev: FormState, fd: FormData): Promise
         throw new AppError("We couldn't send the email. Please try again.");
       }
     }
-    return { sentTo: email };
+    return { sentTo: email, next };
+  });
+}
+
+/** Work-email self-serve signup for a 14-day free trial (or direct paid workspace). */
+export async function requestGetStartedAction(_prev: FormState, fd: FormData): Promise<FormState> {
+  return attempt(async () => {
+    // Hidden honeypot catches automated bots.
+    if (str(fd, "website").trim()) return { sentTo: str(fd, "email").trim() || "your inbox" };
+    const ip = await clientIp();
+    const currency: Currency = isCurrency(str(fd, "currency")) ? (str(fd, "currency") as Currency) : "gbp";
+    const planParam = isPaidPlanId(str(fd, "plan")) ? (str(fd, "plan") as PaidPlanId) : null;
+    const intent = str(fd, "intent");
+    const parsed = await checkWorkEmail(str(fd, "email"), { skipMx: devAuthEnabled() });
+    const email = parsed.email;
+
+    const params = new URLSearchParams({ currency });
+    if (planParam) params.set("plan", planParam);
+    if (intent === "paid") params.set("intent", "paid");
+    const next = `/app/new-org?${params.toString()}`;
+
+    if (devAuthEnabled()) {
+      (await cookies()).set(DEV_COOKIE, devSessionValue(email), cookieOptions);
+      redirect(next);
+    }
+
+    await verifyTurnstile(fd.get("cf-turnstile-response"), ip);
+    const hour = new Date().toISOString().slice(0, 13);
+    await checkAuthLimit(`signup-ip:${hashKey("ip", ip)}:${hour}`, 6, "Too many signup attempts from this network. Please try again later.");
+    await checkAuthLimit(`signup-em:${hashKey("em", email)}:${hour}`, 4, "We've already sent several verification emails to that address. Check your inbox or wait an hour.");
+
+    if (!supabaseConfig()) {
+      console.error("[knowledge-lock] signup needs SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY");
+      throw new AppError("Sign-up isn't configured yet.");
+    }
+
+    const [alreadyMember, trialOk] = await Promise.all([mayRequestSignIn(email), isTrialEligible(email)]);
+    if (!alreadyMember && !trialOk && intent !== "paid") {
+      return {
+        trialUnavailable: true,
+        error:
+          "A free trial isn't available for this work domain. If your organisation already uses Knowledge Lock, ask an owner to invite you — or continue below to start a paid workspace directly.",
+      };
+    }
+
+    const supabase = await supabaseServer();
+    const { error } = await supabase.auth.signInWithOtp({
+      email,
+      options: { emailRedirectTo: `${await baseUrl()}/auth/callback?next=${encodeURIComponent(next)}`, shouldCreateUser: true },
+    });
+    if (error) {
+      console.error("[knowledge-lock] signup otp failed", error.message);
+      if (error.status === 429) throw new AppError("Too many verification emails. Please wait a minute and try again.");
+      throw new AppError("We couldn't send the verification email. Please try again.");
+    }
+    return { sentTo: email, next };
+  });
+}
+
+/** Verifies the 6-digit code from the sign-in/signup email directly in the open tab. */
+export async function verifyEmailCodeAction(_prev: FormState, fd: FormData): Promise<FormState> {
+  return attempt(async () => {
+    const email = checkEmail(str(fd, "email"));
+    const next = safeNext(str(fd, "next"));
+    const code = str(fd, "code").replace(/[\s-]+/g, "");
+    if (!/^\d{6}$/.test(code)) throw new AppError("Enter the 6-digit code from your email.");
+    if (devAuthEnabled()) {
+      (await cookies()).set(DEV_COOKIE, devSessionValue(email), cookieOptions);
+      redirect(next);
+    }
+    // 5 tries per 15-minute window per email prevents 6-digit brute force.
+    const slot15m = Math.floor(Date.now() / (15 * 60 * 1000));
+    await checkAuthLimit(`otp-try:${hashKey("otp", email)}:${slot15m}`, 5, "Too many code attempts. Request a new sign-in email and try again.");
+    if (!supabaseConfig()) throw new AppError("Sign-in isn't configured yet.");
+    const supabase = await supabaseServer();
+    const { error } = await supabase.auth.verifyOtp({ email, token: code, type: "email" });
+    if (error) throw new AppError("That code is wrong or has expired. Check the latest email or request a new one.");
+    redirect(next);
+  });
+}
+
+/** Post-verification self-serve workspace creation: starts a 14-day trial if eligible, or creates a workspace ready for Stripe Checkout. */
+export async function createSelfServeOrgAction(_prev: FormState, fd: FormData): Promise<FormState> {
+  return attempt(async () => {
+    const { user } = await getContext("/app/new-org");
+    const orgName = str(fd, "orgName");
+    const name = str(fd, "name");
+    const title = str(fd, "title");
+    const currency: Currency = isCurrency(str(fd, "currency")) ? (str(fd, "currency") as Currency) : "gbp";
+    const mode = str(fd, "mode"); // "trial" | "paid"
+    const requestedPlan = isPaidPlanId(str(fd, "plan")) ? (str(fd, "plan") as PaidPlanId) : "starter";
+
+    // Enforce work email for trial claims (admins bypass in dev/ops).
+    if (!isAdmin(user.email)) {
+      await checkWorkEmail(user.email, { skipMx: true });
+    }
+
+    let startTrial = mode !== "paid";
+    if (startTrial) {
+      const claimed = await claimTrialForEmail(user.email);
+      if (!claimed) {
+        startTrial = false;
+      }
+    }
+
+    const { orgId } = await createSelfServeOrganisation(user, {
+      name: orgName,
+      userName: name,
+      title,
+      trial: startTrial,
+      currency,
+    });
+    (await cookies()).set(ORG_COOKIE, orgId, { ...cookieOptions, maxAge: YEAR });
+
+    if (startTrial) {
+      redirect("/app");
+    }
+    redirect(`/app/billing?setup=1&plan=${requestedPlan}&currency=${currency}`);
+  });
+}
+
+export async function adminSetOrgPlanAction(_prev: FormState, fd: FormData): Promise<FormState> {
+  return attempt(async () => {
+    const { user } = await getContext("/app/admin");
+    await adminSetOrgPlan(user, str(fd, "orgId"), str(fd, "plan"), str(fd, "status"));
+    revalidatePath("/app/admin");
+    return { message: "Updated." };
   });
 }
 
@@ -434,5 +589,40 @@ export async function cancelClosureAction(_prev: FormState): Promise<FormState> 
     await cancelClosure(current.orgId, user);
     revalidatePath("/app", "layout");
     return { message: "Cancelled." };
+  });
+}
+
+// ---------- Billing (Stripe) ----------
+
+export async function startCheckoutAction(_prev: FormState, fd: FormData): Promise<FormState> {
+  return attempt(async () => {
+    const { user, current } = await getContext("/app/billing");
+    if (!current) throw new AppError("Choose an organisation first.");
+    const url = await createCheckoutSession(current.orgId, user, str(fd, "plan"), str(fd, "currency"));
+    redirect(url);
+  });
+}
+
+export async function openBillingPortalAction(): Promise<FormState> {
+  return attempt(async () => {
+    const { user, current } = await getContext("/app/billing");
+    if (!current) throw new AppError("Choose an organisation first.");
+    const url = await createBillingPortalSession(current.orgId, user);
+    redirect(url);
+  });
+}
+
+export async function updateOverageCapAction(_prev: FormState, fd: FormData): Promise<FormState> {
+  return attempt(async () => {
+    const { user, current } = await getContext("/app/billing");
+    if (!current) throw new AppError("Choose an organisation first.");
+    const cap = await updateOverageCap(current.orgId, user, str(fd, "cap"));
+    revalidatePath("/app/billing");
+    return {
+      message:
+        cap === 0
+          ? "Saved. AI calls will pause at 100% of your included credits (no overage)."
+          : `Saved. Monthly overage safety cap set to +${cap.toLocaleString("en-GB")} credits.`,
+    };
   });
 }

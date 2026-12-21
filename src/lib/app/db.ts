@@ -1,7 +1,7 @@
 import { databaseUrl, ensureSchema, markSchema, schemaIsCurrent, sql } from "@/lib/demo/store/postgres";
 
 /** Bump when the statements below change (see schemaIsCurrent). */
-const APP_SCHEMA_VERSION = 9;
+const APP_SCHEMA_VERSION = 10;
 
 const g = globalThis as unknown as { __klAppSchema?: Promise<void> };
 
@@ -217,7 +217,78 @@ export async function appDb() {
       await db`CREATE INDEX IF NOT EXISTS kl_members_user ON kl_members (user_id)`;
       await db`CREATE INDEX IF NOT EXISTS kl_invites_org ON kl_invites (org_id)`;
       await db`CREATE INDEX IF NOT EXISTS kl_audit_org ON kl_audit (org_id, at)`;
-      for (const table of ["kl_organisations", "kl_profiles", "kl_members", "kl_invites", "kl_audit", "kl_app_records", "kl_api_keys", "kl_passkeys", "kl_passkey_challenges", "kl_channels", "kl_access_requests", "kl_jira", "kl_jira_links", "kl_retirements"]) {
+      // v10: Plans, billing, 14-day trials, anti-abuse trial claims, hourly AI credit & token metering, and Stripe webhook idempotency.
+      await db`ALTER TABLE kl_organisations ADD COLUMN IF NOT EXISTS plan text NOT NULL DEFAULT 'trial'`;
+      await db`ALTER TABLE kl_organisations ADD COLUMN IF NOT EXISTS billing_status text NOT NULL DEFAULT 'trialing'`;
+      await db`ALTER TABLE kl_organisations ADD COLUMN IF NOT EXISTS currency text NOT NULL DEFAULT 'gbp'`;
+      await db`ALTER TABLE kl_organisations ADD COLUMN IF NOT EXISTS trial_ends_at timestamptz`;
+      await db`ALTER TABLE kl_organisations ADD COLUMN IF NOT EXISTS trial_reminded_day10_at timestamptz`;
+      await db`ALTER TABLE kl_organisations ADD COLUMN IF NOT EXISTS trial_reminded_day13_at timestamptz`;
+      await db`ALTER TABLE kl_organisations ADD COLUMN IF NOT EXISTS trial_expired_emailed_at timestamptz`;
+      await db`ALTER TABLE kl_organisations ADD COLUMN IF NOT EXISTS stripe_customer_id text`;
+      await db`ALTER TABLE kl_organisations ADD COLUMN IF NOT EXISTS stripe_subscription_id text`;
+      await db`ALTER TABLE kl_organisations ADD COLUMN IF NOT EXISTS current_period_start timestamptz`;
+      await db`ALTER TABLE kl_organisations ADD COLUMN IF NOT EXISTS current_period_end timestamptz`;
+      await db`ALTER TABLE kl_organisations ADD COLUMN IF NOT EXISTS overage_cap_credits integer`;
+      await db`ALTER TABLE kl_organisations ADD COLUMN IF NOT EXISTS usage_alert_period text`;
+      await db`ALTER TABLE kl_organisations ADD COLUMN IF NOT EXISTS usage_alert_level text`;
+      await db`ALTER TABLE kl_organisations ADD COLUMN IF NOT EXISTS custom_limits jsonb`;
+      // Existing design partners created before GA have no trial_ends_at or subscription: grandfather as complimentary so nobody is locked out on deploy.
+      await db`
+        UPDATE kl_organisations
+        SET plan = 'complimentary', billing_status = 'complimentary'
+        WHERE plan = 'trial' AND trial_ends_at IS NULL AND stripe_subscription_id IS NULL`;
+      await db`CREATE INDEX IF NOT EXISTS kl_organisations_stripe_customer ON kl_organisations (stripe_customer_id) WHERE stripe_customer_id IS NOT NULL`;
+      await db`CREATE INDEX IF NOT EXISTS kl_organisations_stripe_sub ON kl_organisations (stripe_subscription_id) WHERE stripe_subscription_id IS NOT NULL`;
+      // Keyed SHA-256 hashes of work domain and canonical email that claimed a free trial. Survives org deletion; holds zero PII.
+      await db`
+        CREATE TABLE IF NOT EXISTS kl_trial_claims (
+          kind text NOT NULL CHECK (kind IN ('domain', 'email')),
+          hash text NOT NULL,
+          claimed_at timestamptz NOT NULL DEFAULT now(),
+          PRIMARY KEY (kind, hash)
+        )`;
+      // Per-org hourly AI credit & token usage, plus Stripe Billing Meter flush cursor.
+      await db`
+        CREATE TABLE IF NOT EXISTS kl_ai_usage_hourly (
+          org_id text NOT NULL,
+          period_key text NOT NULL,
+          hour_key text NOT NULL,
+          credits integer NOT NULL DEFAULT 0,
+          reported_credits integer NOT NULL DEFAULT 0,
+          input_tokens bigint NOT NULL DEFAULT 0,
+          output_tokens bigint NOT NULL DEFAULT 0,
+          provider_calls jsonb NOT NULL DEFAULT '{}'::jsonb,
+          updated_at timestamptz NOT NULL DEFAULT now(),
+          PRIMARY KEY (org_id, hour_key)
+        )`;
+      await db`CREATE INDEX IF NOT EXISTS kl_ai_usage_org_period ON kl_ai_usage_hourly (org_id, period_key)`;
+      await db`CREATE INDEX IF NOT EXISTS kl_ai_usage_unreported ON kl_ai_usage_hourly (org_id, hour_key) WHERE credits > reported_credits`;
+      // Stripe webhook idempotency log.
+      await db`
+        CREATE TABLE IF NOT EXISTS kl_stripe_events (
+          event_id text PRIMARY KEY,
+          processed_at timestamptz NOT NULL DEFAULT now()
+        )`;
+      for (const table of [
+        "kl_organisations",
+        "kl_profiles",
+        "kl_members",
+        "kl_invites",
+        "kl_audit",
+        "kl_app_records",
+        "kl_api_keys",
+        "kl_passkeys",
+        "kl_passkey_challenges",
+        "kl_channels",
+        "kl_access_requests",
+        "kl_jira",
+        "kl_jira_links",
+        "kl_retirements",
+        "kl_trial_claims",
+        "kl_ai_usage_hourly",
+        "kl_stripe_events",
+      ]) {
         await db.unsafe(`ALTER TABLE ${table} ENABLE ROW LEVEL SECURITY`);
       }
       // The audit log is append-only, like locks.

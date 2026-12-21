@@ -7,6 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
+    "test": "node --import ./tests/alias-loader.mjs --test tests/*.test.ts",
     "check:models": "node --env-file=.env.local scripts/check-models.mjs",
     "generate:key": "node scripts/generate-authority-key.mjs",
     "dev:stub": "KL_FAKE_MODELS=1 next dev"
@@ -22,10 +23,11 @@
     "geist": "^1.8.1",
     "lucide-react": "^1.57.0",
     "motion": "^14.5.0",
-    "next": "^16.4.2",
+    "next": "^16.5.3",
     "postgres": "^3.4.9",
     "react": "^19.2.8",
     "react-dom": "^19.2.8",
+    "stripe": "^23.3.0",
     "tailwindcss": "^4.3.3",
     "zod": "^4.6.7"
   },
@@ -34,7 +36,7 @@
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "eslint": "^9",
-    "eslint-config-next": "^16.4.2",
+    "eslint-config-next": "^16.5.3",
     "typescript": "^5"
   }
 }

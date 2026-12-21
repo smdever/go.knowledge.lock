@@ -11,7 +11,9 @@ export async function appHandle<T>(fn: (user: AppUser) => Promise<T>): Promise<N
     return NextResponse.json(await fn(user));
   } catch (err) {
     if (err instanceof DemoError) return NextResponse.json({ error: err.message }, { status: err.status });
-    if (err instanceof AppError) return NextResponse.json({ error: err.message }, { status: 400 });
+    if (err instanceof AppError) {
+      return NextResponse.json({ error: err.message, ...(err.code ? { code: err.code } : {}) }, { status: err.status });
+    }
     console.error("[knowledge-lock]", err);
     return NextResponse.json({ error: "Something went wrong. Please try again." }, { status: 500 });
   }
