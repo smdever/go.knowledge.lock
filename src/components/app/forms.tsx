@@ -7,6 +7,7 @@ import { Check, Copy, KeyRound, Loader2 } from "lucide-react";
 import type { FormState } from "@/app/app/actions";
 import { ROLE_LABEL, ROLES, type Role } from "@/lib/app/roles";
 import { addPasskey } from "@/lib/app/passkey-client";
+import TurnstileWidget from "./TurnstileWidget";
 
 type Action = (prev: FormState, fd: FormData) => Promise<FormState>;
 
@@ -62,36 +63,185 @@ export function Result({ state }: { state: FormState }) {
   return null;
 }
 
-export function SignInForm({ action, next, email, dev }: { action: Action; next: string; email?: string; dev: boolean }) {
+function VerifyCodeForm({ action, email, next }: { action: Action; email: string; next: string }) {
+  const [state, formAction] = useActionState(action, {});
+  return (
+    <form action={formAction} className="mt-6 rounded-xl border border-ink/15 bg-surface p-4">
+      <input type="hidden" name="email" value={email} />
+      <input type="hidden" name="next" value={next} />
+      <label htmlFor="otp-code" className="block text-sm font-semibold">
+        Or enter the 6-digit code from your email
+      </label>
+      <div className="mt-2 flex flex-col gap-2 sm:flex-row">
+        <input
+          id="otp-code"
+          name="code"
+          type="text"
+          inputMode="numeric"
+          autoComplete="one-time-code"
+          pattern="[0-9\s-]{6,10}"
+          maxLength={10}
+          required
+          placeholder="123456"
+          className={`${inputClass} font-mono tracking-widest sm:flex-1`}
+        />
+        <Submit>Verify code</Submit>
+      </div>
+      <Result state={state} />
+    </form>
+  );
+}
+
+export function SignInForm({
+  action,
+  verifyCode,
+  next,
+  email,
+  dev,
+  turnstileKey,
+}: {
+  action: Action;
+  verifyCode: Action;
+  next: string;
+  email?: string;
+  dev: boolean;
+  turnstileKey?: string;
+}) {
   const [state, formAction] = useActionState(action, {});
   if (state.sentTo)
     return (
       <div role="status">
         <h1 className="text-2xl font-semibold tracking-tight">Check your email</h1>
         <p className="mt-3 text-[15px] leading-relaxed text-ink/75">
-          If <strong>{state.sentTo}</strong> has access to Knowledge Lock, we&apos;ve sent a sign-in link to it. The link
-          works once and expires after an hour.
+          If <strong>{state.sentTo}</strong> has an account or pending invite on Knowledge Lock, we&apos;ve sent a sign-in
+          link and 6-digit code to it. Both expire after an hour.
         </p>
+        <VerifyCodeForm action={verifyCode} email={state.sentTo} next={state.next ?? next} />
         <p className="mt-6 text-sm text-ink/70">
-          Nothing arrived and you&apos;re new here?{" "}
-          <a href="/request-access" className="font-semibold text-steel underline hover:text-ink">Request access</a>
+          New to Knowledge Lock?{" "}
+          <a href="/get-started" className="font-semibold text-steel underline hover:text-ink">Start a 14-day free trial</a>
         </p>
       </div>
     );
   return (
     <form action={formAction}>
       <h1 className="text-2xl font-semibold tracking-tight">Sign in</h1>
-      <p className="mt-2 text-[15px] text-ink/70">We&apos;ll email you a link. There&apos;s no password.</p>
+      <p className="mt-2 text-[15px] text-ink/70">We&apos;ll email you a sign-in link and 6-digit code. No password needed.</p>
       <input type="hidden" name="next" value={next} />
       <label htmlFor="email" className="mt-6 block text-sm font-semibold">Work email</label>
       <input id="email" name="email" type="email" required autoComplete="email" defaultValue={email} className={`mt-2 ${inputClass}`} />
+      <div className="mt-4">
+        <TurnstileWidget siteKey={turnstileKey} resetKey={state.error} />
+      </div>
       <Submit className="mt-4 w-full">Email me a sign-in link</Submit>
       {dev ? <p className="mt-3 text-xs text-warn">Local dev sign-in is on: you&apos;ll be signed in straight away.</p> : null}
       <Result state={state} />
       <p className="mt-8 border-t border-ink/10 pt-6 text-sm text-ink/70">
         New to Knowledge Lock?{" "}
-        <a href="/request-access" className="font-semibold text-steel underline hover:text-ink">Request access</a> or{" "}
+        <a href="/get-started" className="font-semibold text-steel underline hover:text-ink">Start a 14-day free trial</a> or{" "}
         <a href={DEMO_URL} className="font-semibold text-steel underline hover:text-ink">try the interactive demo</a>
+      </p>
+    </form>
+  );
+}
+
+export function GetStartedForm({
+  action,
+  verifyCode,
+  currency,
+  plan,
+  dev,
+  turnstileKey,
+}: {
+  action: Action;
+  verifyCode: Action;
+  currency: string;
+  plan?: string;
+  dev: boolean;
+  turnstileKey?: string;
+}) {
+  const [state, formAction] = useActionState(action, {});
+  const [email, setEmail] = useState("");
+  const [paidIntent, setPaidIntent] = useState(Boolean(plan));
+
+  if (state.sentTo) {
+    return (
+      <div role="status">
+        <h1 className="text-2xl font-semibold tracking-tight">Verify your work email</h1>
+        <p className="mt-3 text-[15px] leading-relaxed text-ink/75">
+          We&apos;ve sent a sign-in link and 6-digit code to <strong>{state.sentTo}</strong>. Click the link or enter the
+          code below to create your workspace.
+        </p>
+        <VerifyCodeForm action={verifyCode} email={state.sentTo} next={state.next ?? "/app/new-org"} />
+        <p className="mt-6 text-xs text-muted">
+          Didn&apos;t see it? Check spam or corporate quarantine, or ask IT to allow emails from knowledge-lock.com.
+        </p>
+      </div>
+    );
+  }
+
+  return (
+    <form action={formAction} className="space-y-4">
+      <div>
+        <p className="text-sm font-semibold text-accent">14-day free trial · No card required</p>
+        <h1 className="mt-2 text-2xl font-semibold tracking-tight">Create your workspace</h1>
+        <p className="mt-2 text-[15px] leading-relaxed text-ink/70">
+          Enter your work email to start a 14-day free trial for up to 5 team members (45 AI credits included). Personal
+          webmail and disposable addresses aren&apos;t accepted.
+        </p>
+      </div>
+      <input type="hidden" name="currency" value={currency} />
+      {plan ? <input type="hidden" name="plan" value={plan} /> : null}
+      {paidIntent ? <input type="hidden" name="intent" value="paid" /> : null}
+      <div>
+        <label htmlFor="gs-email" className="block text-sm font-semibold">Work email</label>
+        <input
+          id="gs-email"
+          name="email"
+          type="email"
+          required
+          autoComplete="email"
+          placeholder="you@company.com"
+          value={email}
+          onChange={(e) => setEmail(e.target.value)}
+          className={`mt-2 ${inputClass}`}
+        />
+      </div>
+      {/* Hidden honeypot; catches automated bots. */}
+      <div aria-hidden="true" className="absolute -left-[9999px] h-px w-px overflow-hidden">
+        <label htmlFor="gs-website">Website</label>
+        <input id="gs-website" name="website" tabIndex={-1} autoComplete="off" />
+      </div>
+      <TurnstileWidget siteKey={turnstileKey} resetKey={state.error} />
+      {state.trialUnavailable ? (
+        <label className="flex items-start gap-2.5 rounded-lg border border-ink/15 bg-surface p-3 text-sm">
+          <input
+            type="checkbox"
+            checked={paidIntent}
+            onChange={(e) => setPaidIntent(e.target.checked)}
+            className="mt-0.5 h-4 w-4 accent-accent"
+          />
+          <span>Continue with a paid workspace instead (you&apos;ll choose a plan after verifying your email).</span>
+        </label>
+      ) : null}
+      <Submit className="w-full">{paidIntent ? "Verify work email & choose plan" : "Start 14-day free trial"}</Submit>
+      {dev ? <p className="text-xs text-warn">Local dev sign-in is on: you&apos;ll skip email verification.</p> : null}
+      <Result state={state} />
+      <p className="text-xs text-muted">
+        By continuing, you agree to our{" "}
+        <a href={`${process.env.NEXT_PUBLIC_SITE_URL || "https://guidedorchestration.com"}/terms`} className="underline hover:text-ink">
+          terms
+        </a>{" "}
+        and{" "}
+        <a href={`${process.env.NEXT_PUBLIC_SITE_URL || "https://guidedorchestration.com"}/privacy`} className="underline hover:text-ink">
+          privacy notice
+        </a>
+        .
+      </p>
+      <p className="border-t border-ink/10 pt-5 text-sm text-ink/70">
+        Already have an account?{" "}
+        <a href="/signin" className="font-semibold text-steel underline hover:text-ink">Sign in</a> ·{" "}
+        <a href={DEMO_URL} className="font-semibold text-steel underline hover:text-ink">Try the demo first</a>
       </p>
     </form>
   );

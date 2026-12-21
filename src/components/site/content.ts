@@ -1,13 +1,13 @@
-/** Copy for the Knowledge Lock website at knowledge-lock.com, as approved. */
+/** Copy for the Knowledge Lock website at knowledge-lock.com. */
 
 export const SITE_URL = (process.env.NEXT_PUBLIC_KL_DEMO_URL || "https://knowledge-lock.com").replace(/\/$/, "");
 export const APP_URL = (process.env.NEXT_PUBLIC_KL_APP_URL || "https://app.knowledge-lock.com").replace(/\/$/, "");
 export const GO_URL = (process.env.NEXT_PUBLIC_SITE_URL || "https://guidedorchestration.com").replace(/\/$/, "");
 
-export const REQUEST_ACCESS_URL = `${APP_URL}/request-access`;
+export const GET_STARTED_URL = `${APP_URL}/get-started`;
 export const SIGN_IN_URL = `${APP_URL}/signin`;
-/** The Guided Orchestration contact form, with "Design partner" already chosen. */
-export const TALK_TO_US_URL = `${GO_URL}/?enquiry=design-partner#get-started`;
+/** The Guided Orchestration contact form, with "Enterprise" enquiry pre-selected. */
+export const TALK_TO_US_URL = `${GO_URL}/?enquiry=enterprise#get-started`;
 
 export const TITLE = "Knowledge Lock: signed-off truth for teams and AI";
 export const DESCRIPTION =
@@ -57,13 +57,108 @@ export const SHOTS: Record<StepId, { caption: string; alt: string; height: numbe
   },
 };
 
+export interface GalleryShot {
+  id: string;
+  tag: string;
+  title: string;
+  caption: string;
+  alt: string;
+  /** Single image path (e.g. "/knowledge-lock/my-screen.webp"), OR light/dark responsive variants below. */
+  src: string;
+  darkSrc?: string;
+  phoneSrc?: string;
+  darkPhoneSrc?: string;
+  width: number;
+  height: number;
+}
+
+/**
+ * Screenshots shown in the front-page gallery and fullscreen carousel.
+ * To add another screenshot, append a new entry below (only `src` is required; `darkSrc`/`phoneSrc` are optional).
+ */
+export const GALLERY_SHOTS: GalleryShot[] = [
+  {
+    id: "propose",
+    tag: "Drafting",
+    title: "Write statements line by line",
+    caption: SHOTS.propose.caption,
+    alt: SHOTS.propose.alt,
+    src: "/knowledge-lock/propose-light.webp",
+    darkSrc: "/knowledge-lock/propose-dark.webp",
+    phoneSrc: "/knowledge-lock/propose-light-phone.webp",
+    darkPhoneSrc: "/knowledge-lock/propose-dark-phone.webp",
+    width: 1200,
+    height: SHOTS.propose.height,
+  },
+  {
+    id: "review",
+    tag: "AI review",
+    title: "Multi-model policy objections & fixes",
+    caption: SHOTS.review.caption,
+    alt: SHOTS.review.alt,
+    src: "/knowledge-lock/review-light.webp",
+    darkSrc: "/knowledge-lock/review-dark.webp",
+    phoneSrc: "/knowledge-lock/review-light-phone.webp",
+    darkPhoneSrc: "/knowledge-lock/review-dark-phone.webp",
+    width: 1200,
+    height: SHOTS.review.height,
+  },
+  {
+    id: "lock",
+    tag: "Signed & locked",
+    title: "Immutable record with verifiable sign-off",
+    caption: SHOTS.lock.caption,
+    alt: SHOTS.lock.alt,
+    src: "/knowledge-lock/lock-light.webp",
+    darkSrc: "/knowledge-lock/lock-dark.webp",
+    phoneSrc: "/knowledge-lock/lock-light-phone.webp",
+    darkPhoneSrc: "/knowledge-lock/lock-dark-phone.webp",
+    width: 1200,
+    height: SHOTS.lock.height,
+  },
+  {
+    id: "build",
+    tag: "Build from it",
+    title: "Drift checks on tickets, Jira & specs",
+    caption: SHOTS.build.caption,
+    alt: SHOTS.build.alt,
+    src: "/knowledge-lock/build-light.webp",
+    darkSrc: "/knowledge-lock/build-dark.webp",
+    phoneSrc: "/knowledge-lock/build-light-phone.webp",
+    darkPhoneSrc: "/knowledge-lock/build-dark-phone.webp",
+    width: 1200,
+    height: SHOTS.build.height,
+  },
+];
+
 export const CHECKS = [
   {
     title: "Locked records never change",
-    text: "A change is a new version, with its own review and sign-off, and the earlier version stays there to compare.",
+    text: "Every edit opens a new version with its own review and sign-off, while earlier versions stay side-by-side to compare.",
   },
-  { title: "Anyone can verify a record", text: "Each locked record is signed, so anyone can check it hasn't changed without having to trust us." },
-  { title: "AI reviews, people decide", text: "AI models check and suggest. Named people make the final decision and stay accountable for it." },
+  {
+    title: "Anyone can verify a record",
+    text: "Every locked record is cryptographically signed, so anyone can verify it hasn't changed down to a single word.",
+  },
+  {
+    title: "AI reviews, people decide",
+    text: "Multiple AI models check and suggest. Named people make the final sign-off and stay accountable for it.",
+  },
+];
+
+export const SECURITY_POINTS = [
+  {
+    title: "UK-hosted with isolated tenants",
+    text: "Hosted in London with database row-level security, encrypted integration secrets and an append-only audit log.",
+  },
+  {
+    title: "Cryptographic & passkey sign-offs",
+    text: "Every lock is hashed (RFC 8785, SHA-256) and signed (Ed25519), with optional WebAuthn passkey signatures per person.",
+  },
+  {
+    title: "Your data stays yours",
+    text: "Download your entire organisation as verifiable JSON any time, or close it with guaranteed 30-day permanent deletion.",
+  },
 ];
 
 export const USE_CASES = [
@@ -76,7 +171,7 @@ export const USE_CASES = [
 export const INTEGRATIONS = [
   { title: "Jira", text: "Check issues against a locked record, re-check them automatically when they change, and create one issue per requirement." },
   { title: "Slack and Microsoft Teams", text: "Notices when something needs signing off, or has been locked or retired." },
-  { title: "API", text: "Your AI agents read locked records, ask questions answered only from them, and check their work for drift." },
+  { title: "API & MCP", text: "Connect coding and delivery AI agents via our read-only REST API or Model Context Protocol (MCP) server." },
 ];
 
 export const FAQS = [
@@ -91,18 +186,23 @@ export const FAQS = [
       "An approval workflow records that someone clicked approve, and a wiki can be edited by anyone at any time. Knowledge Lock has multiple AI models and named people review the content itself, locks the agreed version so any change is detectable, and gives teams and AI agents that exact version to work from.",
   },
   {
+    question: "How does the 14-day free trial work?",
+    answer:
+      "Sign up with your work email — no payment card needed. Your workspace includes up to 5 team members, 5 active records plus your policy, and 45 AI credits (~10 full 3-model reviews and 15 checks). If you don't upgrade after 14 days, anything you locked stays readable, verifiable and exportable.",
+  },
+  {
+    question: "How do flat plans and AI credit overages work?",
+    answer:
+      "Plans are priced per team rather than per seat, so you can invite occasional signers and viewers without paying extra. Each plan includes a monthly pool of AI credits (3 credits for a 3-model review, 1 credit for an ask or drift check). Extra usage above your allowance is metered per 100 credits and stopped automatically at a monthly safety cap you control — including 0 for a hard stop.",
+  },
+  {
     question: "Who is it for?",
     answer:
       "Organisations where several business units, or business and engineering teams, need to work from the same agreed requirements, policies and decisions. It matters most in regulated sectors such as the public sector and financial services, where you need to show what was agreed and by whom.",
   },
   {
-    question: "What does a design partner pilot involve?",
-    answer:
-      "A hosted pilot of Knowledge Lock, scoped with you around a real piece of work, at a discounted rate. In return we ask for regular feedback and agreement on publishing a case study when it is done.",
-  },
-  {
     question: "Is it hosted, or can we run it ourselves?",
     answer:
-      "Knowledge Lock starts as a hosted product. Private deployment for organisations that need it is on the roadmap, and we can discuss your requirements during a pilot.",
+      "Knowledge Lock is a London-hosted cloud product with self-serve plans. For organisations needing invoice billing, a Data Processing Addendum, custom limits or private deployment, get in touch through our Enterprise enquiry form.",
   },
 ];

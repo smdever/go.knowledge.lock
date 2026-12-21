@@ -1,8 +1,8 @@
 import { canonicalizeJson } from "./canonicalize";
-import { CryptoProvider, defaultCryptoProvider } from "./crypto";
+import { type CryptoProvider, defaultCryptoProvider } from "./crypto";
 import { evaluateConsensus } from "./consensus";
 import { verifyPersonalSignature } from "./personal";
-import {
+import type {
   KnowledgePayload,
   Attestation,
   ConsensusPolicy,

@@ -3,11 +3,21 @@ import { appDb } from "./db";
 import type { AppUser } from "./auth";
 
 import { ROLES, type Role } from "./roles";
+import { isCurrency, isPlanId, TRIAL_DAYS, type BillingStatus, type Currency, type PlanId } from "./plans";
+import { assertCanAddMember, assertCanRequirePasskeys, assertOrgActive } from "./entitlements";
 
 export { ROLE_LABEL, ROLES, type Role } from "./roles";
 
 /** A message that is safe to show the person. */
-export class AppError extends Error {}
+export class AppError extends Error {
+  status: number;
+  code?: string;
+  constructor(message: string, status = 400, code?: string) {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+}
 
 const INVITE_DAYS = 7;
 const MAX_PENDING_INVITES = 50;
@@ -66,17 +76,44 @@ export interface Membership {
   orgId: string;
   orgName: string;
   role: Role;
+  plan: PlanId;
+  billingStatus: BillingStatus;
+  currency: Currency;
+  trialEndsAt: Date | null;
+  currentPeriodEnd: Date | null;
   /** Set while an owner's request to close the organisation is waiting out its grace period. */
   closing: { by: string; deleteAfter: Date } | null;
 }
 
 export async function listMemberships(userId: string): Promise<Membership[]> {
   const db = await appDb();
-  const rows = await db<(Omit<Membership, "closing"> & { closingBy: string | null; deleteAfter: Date | null })[]>`
-    SELECT m.org_id AS "orgId", o.name AS "orgName", m.role, o.closing_by_name AS "closingBy", o.delete_after AS "deleteAfter"
+  const rows = await db<
+    {
+      orgId: string;
+      orgName: string;
+      role: Role;
+      plan: string;
+      billingStatus: string;
+      currency: string;
+      trialEndsAt: Date | null;
+      currentPeriodEnd: Date | null;
+      closingBy: string | null;
+      deleteAfter: Date | null;
+    }[]
+  >`
+    SELECT m.org_id AS "orgId", o.name AS "orgName", m.role,
+           o.plan, o.billing_status AS "billingStatus", o.currency,
+           o.trial_ends_at AS "trialEndsAt", o.current_period_end AS "currentPeriodEnd",
+           o.closing_by_name AS "closingBy", o.delete_after AS "deleteAfter"
     FROM kl_members m JOIN kl_organisations o ON o.id = m.org_id
     WHERE m.user_id = ${userId} ORDER BY o.name`;
-  return rows.map(({ closingBy, deleteAfter, ...m }) => ({ ...m, closing: deleteAfter ? { by: closingBy ?? "", deleteAfter } : null }));
+  return rows.map(({ closingBy, deleteAfter, plan, billingStatus, currency, ...m }) => ({
+    ...m,
+    plan: isPlanId(plan) ? plan : "trial",
+    billingStatus: (billingStatus as BillingStatus) || "expired",
+    currency: isCurrency(currency) ? currency : "gbp",
+    closing: deleteAfter ? { by: closingBy ?? "", deleteAfter } : null,
+  }));
 }
 
 // ---------- Closing organisations ----------
@@ -136,7 +173,7 @@ export async function ownerCount(orgId: string) {
 
 export async function changeRole(orgId: string, actor: AppUser, userId: string, roleRaw: unknown) {
   await requireRole(orgId, actor, ["owner"]);
-  await assertOrgOpen(orgId);
+  await assertOrgActive(orgId);
   if (!isRole(roleRaw)) throw new AppError("Choose a role.");
   const db = await appDb();
   const [target] = await db<{ role: Role; email: string }[]>`SELECT role, email FROM kl_members WHERE org_id = ${orgId} AND user_id = ${userId}`;
@@ -160,7 +197,8 @@ export async function removeMember(orgId: string, actor: AppUser, userId: string
 /** Owners can require every sign-off to be signed with the person's own passkey. Applies to records started from now on. */
 export async function setRequirePasskeys(orgId: string, actor: AppUser, on: boolean) {
   await requireRole(orgId, actor, ["owner"]);
-  await assertOrgOpen(orgId);
+  if (on) await assertCanRequirePasskeys(orgId);
+  else await assertOrgActive(orgId);
   const db = await appDb();
   const rows = await db`UPDATE kl_organisations SET require_passkeys = ${on} WHERE id = ${orgId} AND require_passkeys <> ${on} RETURNING id`;
   if (rows.length) await audit(orgId, actor, on ? "org.passkeys_required" : "org.passkeys_optional");
@@ -205,7 +243,7 @@ async function insertInvite(orgId: string, actor: AppUser, email: string, role: 
 
 export async function createInvite(orgId: string, actor: AppUser, emailRaw: unknown, roleRaw: unknown) {
   await requireRole(orgId, actor, ["owner"]);
-  await assertOrgOpen(orgId);
+  await assertCanAddMember(orgId);
   const email = checkEmail(emailRaw);
   if (!isRole(roleRaw)) throw new AppError("Choose a role.");
   const db = await appDb();
@@ -248,6 +286,7 @@ export async function acceptInvite(token: string, user: AppUser, name: unknown, 
   if (!invite) throw new AppError("This invite has expired or has already been used.");
   if (invite.email !== user.email) throw new AppError(`This invite is for ${invite.email}. Sign in with that address to accept it.`);
   if (await closingDate(invite.orgId)) throw new AppError(`${invite.orgName} is closing, so it isn't accepting new members.`);
+  await assertOrgActive(invite.orgId);
   await saveProfile(user, name, title);
   const db = await appDb();
   await db.begin(async (tx) => {
@@ -271,13 +310,22 @@ export async function mayRequestSignIn(email: string): Promise<boolean> {
   return Boolean(row);
 }
 
-// ---------- Admin: setting up design partners ----------
+// ---------- Admin & Self-serve organisation creation ----------
 
 export interface OrgSummary {
   id: string;
   name: string;
+  plan: PlanId;
+  billingStatus: BillingStatus;
+  currency: Currency;
+  trialEndsAt: Date | null;
+  currentPeriodEnd: Date | null;
+  overageCapCredits: number | null;
   members: number;
   pendingInvites: number;
+  creditsUsed: number;
+  inputTokens: number;
+  outputTokens: number;
   createdAt: Date;
   /** When the first owner joined, and when the first record was started and locked. For measuring onboarding. */
   ownerJoinedAt: Date | null;
@@ -289,26 +337,114 @@ export interface OrgSummary {
 
 export async function listOrganisations(): Promise<OrgSummary[]> {
   const db = await appDb();
-  return db<OrgSummary[]>`
-    SELECT o.id, o.name, o.created_at AS "createdAt",
+  const rows = await db<
+    (Omit<OrgSummary, "plan" | "billingStatus" | "currency" | "inputTokens" | "outputTokens"> & {
+      plan: string;
+      billingStatus: string;
+      currency: string;
+      inputTokens: string;
+      outputTokens: string;
+    })[]
+  >`
+    SELECT o.id, o.name, o.plan, o.billing_status AS "billingStatus", o.currency,
+      o.trial_ends_at AS "trialEndsAt", o.current_period_end AS "currentPeriodEnd",
+      o.overage_cap_credits AS "overageCapCredits", o.created_at AS "createdAt",
       (SELECT count(*)::int FROM kl_members m WHERE m.org_id = o.id) AS members,
       (SELECT count(*)::int FROM kl_invites i WHERE i.org_id = o.id AND i.accepted_at IS NULL AND i.revoked_at IS NULL AND i.expires_at > now()) AS "pendingInvites",
+      (SELECT coalesce(sum(u.credits), 0)::int FROM kl_ai_usage_hourly u WHERE u.org_id = o.id AND u.updated_at >= date_trunc('month', now())) AS "creditsUsed",
+      (SELECT coalesce(sum(u.input_tokens), 0)::text FROM kl_ai_usage_hourly u WHERE u.org_id = o.id AND u.updated_at >= date_trunc('month', now())) AS "inputTokens",
+      (SELECT coalesce(sum(u.output_tokens), 0)::text FROM kl_ai_usage_hourly u WHERE u.org_id = o.id AND u.updated_at >= date_trunc('month', now())) AS "outputTokens",
       (SELECT min(m.created_at) FROM kl_members m WHERE m.org_id = o.id AND m.role = 'owner') AS "ownerJoinedAt",
       (SELECT min(a.at) FROM kl_audit a WHERE a.org_id = o.id AND a.action = 'record.created') AS "firstRecordAt",
       (SELECT min(a.at) FROM kl_audit a WHERE a.org_id = o.id AND a.action = 'record.locked' AND a.detail->>'kind' = 'requirements') AS "firstLockAt",
       o.onboarding_reminded_at AS "remindedAt", o.delete_after AS "deleteAfter"
     FROM kl_organisations o ORDER BY o.created_at DESC`;
+  return rows.map((r) => ({
+    ...r,
+    plan: isPlanId(r.plan) ? r.plan : "trial",
+    billingStatus: (r.billingStatus as BillingStatus) || "expired",
+    currency: isCurrency(r.currency) ? r.currency : "gbp",
+    inputTokens: Number(r.inputTokens || 0),
+    outputTokens: Number(r.outputTokens || 0),
+  }));
 }
 
-export async function createOrganisation(admin: AppUser, nameRaw: unknown, ownerEmailRaw: unknown) {
+export async function createOrganisation(
+  admin: AppUser,
+  nameRaw: unknown,
+  ownerEmailRaw: unknown,
+  opts: { plan?: PlanId } = {}
+) {
   if (!isAdmin(admin.email)) throw new AppError("You don't have permission to do that.");
   const name = typeof nameRaw === "string" ? nameRaw.trim().slice(0, 80) : "";
   if (!name) throw new AppError("Enter the organisation's name.");
   const ownerEmail = checkEmail(ownerEmailRaw);
+  const plan: PlanId = opts.plan && isPlanId(opts.plan) ? opts.plan : "complimentary";
+  const status: BillingStatus = plan === "trial" ? "trialing" : plan === "complimentary" ? "complimentary" : "active";
   const db = await appDb();
   const orgId = newId("org");
-  await db`INSERT INTO kl_organisations (id, name) VALUES (${orgId}, ${name})`;
-  await audit(orgId, admin, "org.created", name);
+  if (plan === "trial") {
+    await db`
+      INSERT INTO kl_organisations (id, name, plan, billing_status, trial_ends_at)
+      VALUES (${orgId}, ${name}, ${plan}, ${status}, now() + make_interval(days => ${TRIAL_DAYS}))`;
+  } else {
+    await db`
+      INSERT INTO kl_organisations (id, name, plan, billing_status)
+      VALUES (${orgId}, ${name}, ${plan}, ${status})`;
+  }
+  await audit(orgId, admin, "org.created", name, { plan });
   const { token } = await insertInvite(orgId, admin, ownerEmail, "owner");
   return { orgId, name, ownerEmail, token };
+}
+
+/** Creates an organisation directly for a verified user (14-day trial if eligible, or pending-payment paid workspace). */
+export async function createSelfServeOrganisation(
+  user: AppUser,
+  input: { name: unknown; userName: unknown; title: unknown; trial: boolean; currency?: Currency }
+): Promise<{ orgId: string; name: string }> {
+  const name = typeof input.name === "string" ? input.name.trim().slice(0, 80) : "";
+  if (!name) throw new AppError("Enter your organisation's name.");
+  await saveProfile(user, input.userName, input.title);
+  const currency: Currency = input.currency && isCurrency(input.currency) ? input.currency : "gbp";
+  const db = await appDb();
+  // Cap total self-serve orgs owned by a single user to prevent abuse.
+  const [owned] = await db<{ n: number }[]>`SELECT count(*)::int AS n FROM kl_members WHERE user_id = ${user.id} AND role = 'owner'`;
+  if ((owned?.n ?? 0) >= 5 && !isAdmin(user.email)) {
+    throw new AppError("You can own up to 5 organisations on one account. Contact us if you need more.");
+  }
+  const orgId = newId("org");
+  await db.begin(async (tx) => {
+    if (input.trial) {
+      await tx`
+        INSERT INTO kl_organisations (id, name, plan, billing_status, currency, trial_ends_at)
+        VALUES (${orgId}, ${name}, 'trial', 'trialing', ${currency}, now() + make_interval(days => ${TRIAL_DAYS}))`;
+    } else {
+      await tx`
+        INSERT INTO kl_organisations (id, name, plan, billing_status, currency)
+        VALUES (${orgId}, ${name}, 'starter', 'canceled', ${currency})`;
+    }
+    await tx`INSERT INTO kl_members (org_id, user_id, email, role) VALUES (${orgId}, ${user.id}, ${user.email}, 'owner')`;
+  });
+  await audit(orgId, user, "org.created", name, { selfServe: true, trial: input.trial });
+  return { orgId, name };
+}
+
+/** Admin override: switch an organisation's plan/status (e.g. Enterprise or complimentary design partner). */
+export async function adminSetOrgPlan(admin: AppUser, orgId: string, planRaw: unknown, statusRaw: unknown) {
+  if (!isAdmin(admin.email)) throw new AppError("You don't have permission to do that.", 403);
+  if (!isPlanId(planRaw)) throw new AppError("Choose a plan.");
+  const allowedStatuses: BillingStatus[] = ["trialing", "active", "past_due", "canceled", "expired", "complimentary"];
+  if (typeof statusRaw !== "string" || !allowedStatuses.includes(statusRaw as BillingStatus)) {
+    throw new AppError("Choose a billing status.");
+  }
+  const db = await appDb();
+  const rows = await db<{ name: string }[]>`
+    UPDATE kl_organisations
+    SET plan = ${planRaw},
+        billing_status = ${statusRaw},
+        trial_ends_at = CASE WHEN ${planRaw} = 'trial' AND trial_ends_at IS NULL THEN now() + make_interval(days => ${TRIAL_DAYS}) ELSE trial_ends_at END
+    WHERE id = ${orgId}
+    RETURNING name`;
+  if (!rows.length) throw new AppError("Organisation not found.", 404);
+  await audit(orgId, admin, "org.plan_overridden", rows[0].name, { plan: planRaw, billingStatus: statusRaw });
 }

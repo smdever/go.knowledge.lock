@@ -2,7 +2,7 @@ import Link from "next/link";
 import { Lock } from "lucide-react";
 
 export const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL || "https://guidedorchestration.com";
-/** The real product, for design partners. The demo links to it but never shares its data. */
+/** The real product app. The demo links to it but never shares its data. */
 export const APP_URL = (process.env.NEXT_PUBLIC_KL_APP_URL || "https://app.knowledge-lock.com").replace(/\/$/, "");
 
 export default function Shell({ children }: { children: React.ReactNode }) {
@@ -25,10 +25,10 @@ export default function Shell({ children }: { children: React.ReactNode }) {
               Sign in
             </a>
             <a
-              href={`${APP_URL}/request-access`}
+              href={`${APP_URL}/get-started`}
               className="whitespace-nowrap rounded-lg border border-accent/50 px-2.5 py-1.5 text-[13px] font-semibold text-accent hover:bg-accent/10 sm:px-3 sm:text-sm"
             >
-              Request access
+              Start free trial
             </a>
           </nav>
         </div>

@@ -1,14 +1,14 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import type { AppUser } from "./auth";
 import { appDb } from "./db";
-import { AppError, assertOrgOpen, audit } from "./orgs";
+import { assertCanCreateApiKey } from "./entitlements";
+import { AppError, audit } from "./orgs";
 
 /**
  * API keys let an organisation's own systems and AI agents read its locked records.
  * The key is shown once when it's created; only its SHA-256 hash is stored.
  */
 const hash = (key: string) => createHash("sha256").update(key).digest("hex");
-const MAX_ACTIVE_KEYS = 10;
 
 export interface ApiKeySummary {
   id: string;
@@ -35,12 +35,10 @@ export async function listApiKeys(orgId: string): Promise<ApiKeySummary[]> {
 
 export async function createApiKey(orgId: string, user: AppUser, nameRaw: unknown): Promise<{ key: string; name: string }> {
   await requireOwner(orgId, user);
-  await assertOrgOpen(orgId);
+  await assertCanCreateApiKey(orgId);
   const name = typeof nameRaw === "string" ? nameRaw.trim().slice(0, 60) : "";
   if (!name) throw new AppError("Give the key a name, such as the agent or system that will use it.");
   const db = await appDb();
-  const [count] = await db<{ n: number }[]>`SELECT count(*)::int AS n FROM kl_api_keys WHERE org_id = ${orgId} AND revoked_at IS NULL`;
-  if (count.n >= MAX_ACTIVE_KEYS) throw new AppError(`You can have up to ${MAX_ACTIVE_KEYS} active keys. Revoke one first.`);
   const key = `kl_live_${randomBytes(24).toString("base64url")}`;
   const id = `key_${randomUUID().replace(/-/g, "").slice(0, 16)}`;
   await db`INSERT INTO kl_api_keys (id, org_id, name, prefix, key_hash, created_by)

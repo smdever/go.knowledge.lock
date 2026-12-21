@@ -551,7 +551,7 @@ export default function Workspace({ initial, policy }: { initial: RecordView; po
                         ? " Your sign-off will be signed with your passkey."
                         : ""
                   }`
-                : "Each person approves this exact wording. In a pilot they'd each sign in from their own account; here you can act for all three."
+                : "Each person approves this exact wording. In your own workspace they'd each sign in from their own account; here you can act for all three."
             }
           />
           <WhatChanged record={record} />

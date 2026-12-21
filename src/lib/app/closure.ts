@@ -7,6 +7,7 @@ import { appDb } from "./db";
 import { noticeEmail, sendEmail } from "./email";
 import { AppError, audit, getProfile, isAdmin, longDate } from "./orgs";
 import { listOrgLocks, type AppRecord } from "./records";
+import { cancelOrgSubscriptionOnClosure } from "./billing";
 
 /**
  * Closing an organisation. An owner asks; the organisation becomes read-only for GRACE_DAYS, during which
@@ -42,6 +43,7 @@ export async function closeOrganisation(orgId: string, user: AppUser, confirmRaw
       delete_after = now() + make_interval(days => ${GRACE_DAYS})
     WHERE id = ${orgId} AND closing_at IS NULL RETURNING delete_after AS "deleteAfter"`;
   if (!row) throw new AppError(`${name} is already closing.`);
+  await cancelOrgSubscriptionOnClosure(orgId);
   await audit(orgId, user, "org.closing", name, { deleteAfter: row.deleteAfter.toISOString() });
   await emailMembers(
     orgId,
@@ -161,6 +163,7 @@ export async function purgeOrganisation(orgId: string): Promise<void> {
     await tx`ALTER TABLE kl_locks ENABLE TRIGGER kl_locks_append_only`;
     await tx`ALTER TABLE kl_supersessions ENABLE TRIGGER kl_supersessions_append_only`;
     await tx`ALTER TABLE kl_audit ENABLE TRIGGER kl_audit_append_only`;
+    await tx`DELETE FROM kl_ai_usage_hourly WHERE org_id = ${orgId}`;
     await tx`DELETE FROM kl_jira_links WHERE org_id = ${orgId}`;
     await tx`DELETE FROM kl_jira WHERE org_id = ${orgId}`;
     await tx`DELETE FROM kl_channels WHERE org_id = ${orgId}`;

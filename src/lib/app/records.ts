@@ -10,7 +10,7 @@ import {
   type KnowledgePayload,
 } from "@/lib/protocol";
 import { getAuthorityKey } from "@/lib/demo/authority";
-import { callModelJson } from "@/lib/demo/models/call";
+import { callModelJsonWithUsage } from "@/lib/demo/models/call";
 import { isConfigured, providerConfigs, stubEnabled } from "@/lib/demo/models/config";
 import {
   askSystem,
@@ -24,7 +24,6 @@ import {
 } from "@/lib/demo/models/prompts";
 import { ASK_SCHEMA, DRIFT_SCHEMA, FIX_SCHEMA } from "@/lib/demo/models/schemas";
 import {
-  chargeUsage,
   DemoError,
   fixHint,
   keepBaseline,
@@ -46,7 +45,8 @@ import type { AppUser } from "./auth";
 import { appDb } from "./db";
 import { noticeEmail, sendEmail } from "./email";
 import { appUrl } from "@/lib/mode";
-import { AppError, assertOrgOpen, audit, getProfile } from "./orgs";
+import { AppError, audit, getProfile } from "./orgs";
+import { assertCanCreateRecord, assertOrgActive, chargeOrgAi, recordAiTokens } from "./entitlements";
 import { postToChannels } from "./channels";
 import { certify, hasPasskey, signingRequest, SIGN_WINDOW_MS, verifySigning } from "./passkeys";
 import type { Role } from "./roles";
@@ -130,7 +130,7 @@ export async function recordFor(user: AppUser, id: string, need: "read" | "edit"
   const role = record ? await memberRole(record.orgId, user.id) : null;
   if (!record || !role) throw new DemoError("Record not found.", 404);
   if (need === "edit" && role === "viewer") throw new DemoError("Viewers can read records but not change them.", 403);
-  if (need === "edit") await assertOrgOpen(record.orgId);
+  if (need === "edit") await assertOrgActive(record.orgId);
   return { record, role };
 }
 
@@ -383,7 +383,7 @@ export async function createRecord(
   const role = await memberRole(orgId, user.id);
   if (!role) throw new DemoError("You're not in this organisation.", 403);
   if (role === "viewer") throw new DemoError("Viewers can't create records.", 403);
-  await assertOrgOpen(orgId);
+  await assertOrgActive(orgId);
   const org = await getOrg(orgId);
   const now = Date.now();
   const base = {
@@ -431,6 +431,7 @@ export async function createRecord(
 
   const kind: RecordKind = input.kind === "policy" ? "policy" : "requirements";
   if (kind === "policy" && role !== "owner") throw new DemoError("Only owners can propose the policy.", 403);
+  await assertCanCreateRecord(orgId, kind);
   const title = typeof input.title === "string" ? input.title.trim().slice(0, MAX_TITLE) : "";
   if (!title) throw new DemoError("Give the record a title.");
   const statements = parseStatements(input.statements, MAX_CLAIMS, `Keep it to ${MAX_CLAIMS} lines. Split bigger sets into separate records.`);
@@ -485,15 +486,6 @@ export async function updateRecord(user: AppUser, id: string, input: { requireme
 
 // ---------- AI review and fixes ----------
 
-async function chargeOrg(orgId: string, calls: number) {
-  await chargeUsage(`org:${orgId}`, calls, {
-    perHour: Number(process.env.KL_ORG_HOURLY_LIMIT || 300),
-    perDay: Number(process.env.KL_DAILY_LIMIT || 3000),
-    hourMessage: "Your organisation has reached its hourly limit for AI reviews. Please try again shortly.",
-    dayMessage: "Today's AI usage limit has been reached. Please try again tomorrow.",
-  });
-}
-
 /** Requirements are checked against the policy they were drafted under; policies are checked on their own. */
 async function reviewPolicyFor(record: AppRecord): Promise<KnowledgeClaim[]> {
   if (record.kind === "policy") return [];
@@ -506,10 +498,12 @@ export async function runReview(user: AppUser, id: string): Promise<AppRecord> {
   const org = await getOrg(record.orgId);
   const providers = providerConfigs().filter(isConfigured);
   if (providers.length === 0) throw new DemoError("No AI providers are configured on the server.", 503);
-  await chargeOrg(record.orgId, providers.length);
+  const receipt = await chargeOrgAi(record.orgId, providers.length);
   const policy = await reviewPolicyFor(record);
   const system = reviewSystem(forOrganisation(org.name));
-  const reviews = await Promise.all(providers.map((p) => reviewWith(p, record, policy, system)));
+  const reviews = await Promise.all(
+    providers.map((p) => reviewWith(p, record, policy, system, (usage) => void recordAiTokens(receipt, usage)))
+  );
 
   const latest = await loadRecord(id);
   if (!latest || latest.payloadHash !== record.payloadHash || latest.status !== "draft") {
@@ -538,14 +532,15 @@ export async function suggestFix(user: AppUser, id: string, input: { requirement
   const provider = providerConfigs().filter(isConfigured).find((p) => p.id === requested.provider) ?? pickAgentProvider();
   const issues = (objecting.find((r) => r.provider === provider.id) ?? requested).issues.filter((i) => i.requirementId === target.id);
 
-  await chargeOrg(record.orgId, 1);
-  const raw = await callModelJson(provider, {
+  const receipt = await chargeOrgAi(record.orgId, 1);
+  const { data: raw, usage } = await callModelJsonWithUsage(provider, {
     task: "fix",
     schema: FIX_SCHEMA,
     system: fixSystem(forOrganisation(org.name)),
     user: fixUser(await reviewPolicyFor(record), record.payload.claims, target, issues),
     maxTokens: 800,
   });
+  await recordAiTokens(receipt, usage);
   const statement = String(raw.statement ?? "").trim().slice(0, MAX_STATEMENT);
   if (!statement) throw new DemoError("The model did not propose any wording. Try again.", 502);
   return {
@@ -568,7 +563,7 @@ interface SignOffInput {
 /** Checks the person may sign this record, and builds their sign-off for the current wording. */
 async function draftSignOff(user: AppUser, record: AppRecord, input: SignOffInput, timestamp: number) {
   assertDraft(record);
-  await assertOrgOpen(record.orgId);
+  await assertOrgActive(record.orgId);
   const signer = record.signers.find((s) => s.userId === user.id);
   if (!signer) throw new DemoError("You're not one of the signers for this record.", 403);
   if (!(await eligibleSigners(record.orgId)).some((s) => s.userId === user.id)) {
@@ -801,7 +796,7 @@ async function usableOrgLock(orgId: string, lockId: string) {
   if (!check.valid) throw new DemoError("This record failed verification, so the agent will not use it.", 409);
   const retired = await retiredFor(lockId);
   if (retired) throw new DemoError(retiredMessage(retired), 410);
-  await assertOrgOpen(orgId);
+  await assertOrgActive(orgId);
   const org = await getOrg(orgId);
   const policy = await policyClaimsFor(orgId, lock.block.payload.metadata?.policyLockId as string | undefined);
   return { orgId, org, block: lock.block, policy };
@@ -819,14 +814,15 @@ export async function askOrgAgent(orgIdIn: string, lockId: string, question: unk
   if (!q) throw new DemoError("Ask a question.");
   const { orgId, org, block, policy } = await usableOrgLock(orgIdIn, lockId);
   const provider = pickAgentProvider();
-  await chargeOrg(orgId, 1);
-  const raw = await callModelJson(provider, {
+  const receipt = await chargeOrgAi(orgId, 1);
+  const { data: raw, usage } = await callModelJsonWithUsage(provider, {
     task: "ask",
     schema: ASK_SCHEMA,
     system: askSystem(forOrganisation(org.name)),
     user: askUser(policy, block.payload.claims, block.lockId, q),
     maxTokens: 1000,
   });
+  await recordAiTokens(receipt, usage);
   const known = new Set([...block.payload.claims, ...policy].map((c) => c.id));
   return {
     answer: String(raw.answer ?? "").slice(0, 1200),
@@ -850,14 +846,15 @@ export async function checkOrgDrift(orgIdIn: string, lockId: string, work: unkno
   if (!text) throw new DemoError("Paste a ticket or spec to check.");
   const { orgId, org, block, policy } = await usableOrgLock(orgIdIn, lockId);
   const provider = pickAgentProvider();
-  await chargeOrg(orgId, 1);
-  const raw = await callModelJson(provider, {
+  const receipt = await chargeOrgAi(orgId, 1);
+  const { data: raw, usage } = await callModelJsonWithUsage(provider, {
     task: "drift",
     schema: DRIFT_SCHEMA,
     system: driftSystem(forOrganisation(org.name)),
     user: driftUser(policy, block.payload.claims, text),
     maxTokens: 2000,
   });
+  await recordAiTokens(receipt, usage);
   const findings = (Array.isArray(raw.findings) ? raw.findings : [])
     .filter((f): f is Record<string, unknown> => typeof f === "object" && f !== null)
     .map((f) => ({
@@ -922,7 +919,7 @@ async function ownerLock(user: AppUser, lockId: string) {
   const record = lock ? await loadRecord(lock.recordId) : null;
   if (!orgId || !lock || !record) throw new DemoError("Locked record not found.", 404);
   if ((await memberRole(orgId, user.id)) !== "owner") throw new DemoError("Only owners can retire or restore a locked record.", 403);
-  await assertOrgOpen(orgId);
+  await assertOrgActive(orgId);
   return { orgId, lock, record, org: await getOrg(orgId) };
 }
 

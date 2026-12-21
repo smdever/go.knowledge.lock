@@ -11,7 +11,7 @@ import {
   type VerificationResult,
 } from "@/lib/protocol";
 import { getAuthorityKey } from "./authority";
-import { callModelJson } from "./models/call";
+import { callModelJson, callModelJsonWithUsage, type ModelUsage } from "./models/call";
 import { ASK_SCHEMA, DRIFT_SCHEMA, FIX_SCHEMA, REVIEW_SCHEMA } from "./models/schemas";
 import { isConfigured, providerConfigs, stubEnabled, type ProviderConfig } from "./models/config";
 import { ASK_SYSTEM, DRIFT_SYSTEM, FIX_SYSTEM, REVIEW_SYSTEM, askUser, driftUser, fixUser, reviewUser } from "./models/prompts";
@@ -334,18 +334,20 @@ export async function reviewWith(
   provider: ProviderConfig,
   record: Pick<DemoRecord, "payload" | "payloadHash">,
   policyClaims: KnowledgeClaim[] = POLICY_PAYLOAD.claims,
-  system: string = REVIEW_SYSTEM
+  system: string = REVIEW_SYSTEM,
+  onUsage?: (usage: ModelUsage) => void
 ): Promise<ModelReview> {
   const started = Date.now();
   const base = { provider: provider.id, model: provider.model, subjectHash: record.payloadHash, issues: [] as ReviewIssue[] };
   try {
-    const raw = await callModelJson(provider, {
+    const { data: raw, usage } = await callModelJsonWithUsage(provider, {
       task: "review",
       schema: REVIEW_SCHEMA,
       system,
       user: reviewUser(policyClaims, record.payload.claims, record.payload.title),
       maxTokens: 3000,
     });
+    if (onUsage) onUsage(usage);
     const validIds = new Set(record.payload.claims.map((c) => c.id));
     const review = normaliseReview(raw, validIds);
     return { ...base, ...review, status: "ok", durationMs: Date.now() - started, stub: !provider.apiKey };
