@@ -89,9 +89,7 @@ export async function requireUser(next = "/app"): Promise<AppUser> {
 }
 
 /** Only allow redirects back into the product. */
-export function safeNext(next: unknown, fallback = "/app"): string {
-  return typeof next === "string" && next.startsWith("/") && !next.startsWith("//") ? next : fallback;
-}
+export { safeNext } from "./safe-next";
 
 /**
  * Deletes someone's Supabase sign-in account. Needs SUPABASE_SECRET_KEY (server-side only, never sent to
