@@ -2,8 +2,9 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { DemoError } from "@/lib/demo/service";
 import { lockLink, type ApiCaller } from "./api";
+import { assertOrgActive } from "./entitlements";
 import { lockView } from "./lockview";
-import { audit, closingDate, longDate } from "./orgs";
+import { AppError, audit, closingDate, longDate } from "./orgs";
 import { askOrgAgent, checkOrgDrift, listOrgLocks, orgLock, orgPolicyLockId } from "./records";
 
 /**
@@ -33,9 +34,10 @@ async function run(caller: ApiCaller, fn: () => Promise<ToolResult>): Promise<To
     return refuse(`${closing.name} is closing on Knowledge Lock, so its records can't be used. Everything will be deleted on ${longDate(closing.deleteAfter)}.`);
   }
   try {
+    await assertOrgActive(caller.orgId);
     return await fn();
   } catch (err) {
-    if (err instanceof DemoError) return refuse(err.message);
+    if (err instanceof DemoError || err instanceof AppError) return refuse(err.message);
     console.error("[knowledge-lock] mcp", err);
     return refuse("Something went wrong in Knowledge Lock. Please try again.");
   }

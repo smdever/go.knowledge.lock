@@ -1,7 +1,20 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { createServerClient } from "@supabase/ssr";
 
-const PRODUCT_ROUTES = [/^\/app(\/|$)/, /^\/api\/app\//, /^\/api\/v1\//, /^\/api\/mcp(\/|$)/, /^\/api\/jira\//, /^\/api\/cron\//, /^\/signin(\/|$)/, /^\/request-access(\/|$)/, /^\/auth\//, /^\/invite\//];
+const PRODUCT_ROUTES = [
+  /^\/app(\/|$)/,
+  /^\/api\/app\//,
+  /^\/api\/v1\//,
+  /^\/api\/mcp(\/|$)/,
+  /^\/api\/jira\//,
+  /^\/api\/stripe\//,
+  /^\/api\/cron\//,
+  /^\/signin(\/|$)/,
+  /^\/get-started(\/|$)/,
+  /^\/request-access(\/|$)/,
+  /^\/auth\//,
+  /^\/invite\//,
+];
 const DEMO_ROUTES = [/^\/demo(\/|$)/, /^\/r\//, /^\/l\//, /^\/api\/records/, /^\/api\/locks/];
 
 const notFound = (request: NextRequest) => NextResponse.rewrite(new URL("/_kl-not-found", request.url));
@@ -22,13 +35,27 @@ export async function proxy(request: NextRequest) {
   if (path.startsWith("/api/app/") && request.method !== "GET" && request.method !== "HEAD") {
     const origin = request.headers.get("origin");
     const host = request.headers.get("x-forwarded-host") || request.headers.get("host");
-    if (origin && host && new URL(origin).host !== host) {
-      return NextResponse.json({ error: "Cross-site request refused." }, { status: 403 });
+    if (origin && host) {
+      try {
+        if (new URL(origin).host !== host) {
+          return NextResponse.json({ error: "Cross-site request refused." }, { status: 403 });
+        }
+      } catch {
+        return NextResponse.json({ error: "Cross-site request refused." }, { status: 403 });
+      }
     }
   }
   if (path === "/") return NextResponse.redirect(new URL("/app", request.url));
-  // The public API and MCP server use API keys, Jira's webhook a signature and scheduled jobs a secret, not sign-in cookies.
-  if (path.startsWith("/api/v1/") || path === "/api/mcp" || path.startsWith("/api/jira/") || path.startsWith("/api/cron/")) return NextResponse.next();
+  // The public API, MCP, Jira/Stripe webhooks and scheduled jobs use keys/signatures/secrets, not sign-in cookies.
+  if (
+    path.startsWith("/api/v1/") ||
+    path === "/api/mcp" ||
+    path.startsWith("/api/jira/") ||
+    path.startsWith("/api/stripe/") ||
+    path.startsWith("/api/cron/")
+  ) {
+    return NextResponse.next();
+  }
 
   const env = process.env;
   const url = env.SUPABASE_URL || env.NEXT_PUBLIC_SUPABASE_URL;

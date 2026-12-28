@@ -1,17 +1,21 @@
 import type { Metadata } from "next";
+import { headers } from "next/headers";
 import Link from "next/link";
-import { ArrowRight, ArrowUpRight, BadgeCheck, Braces, ClipboardCheck, KanbanSquare, Lock, MessagesSquare, ScrollText, ShieldCheck, UserCheck, Workflow } from "lucide-react";
+import { ArrowRight, BadgeCheck, Braces, ClipboardCheck, Database, KeyRound, KanbanSquare, Lock, MessagesSquare, ScrollText, ShieldCheck, UserCheck, Workflow } from "lucide-react";
 import ProductShots from "@/components/site/ProductShots";
+import ScreenshotGallery from "@/components/site/ScreenshotGallery";
+import PricingSection from "@/components/site/PricingSection";
+import { detectCurrencyWithSource } from "@/lib/app/plans";
 import {
   CHECKS,
   DESCRIPTION,
   FAQS,
+  GET_STARTED_URL,
   GO_URL,
   INTEGRATIONS,
-  REQUEST_ACCESS_URL,
+  SECURITY_POINTS,
   SIGN_IN_URL,
   SITE_URL,
-  TALK_TO_US_URL,
   TITLE,
   USE_CASES,
 } from "@/components/site/content";
@@ -35,12 +39,14 @@ const JSON_LD = {
       description: DESCRIPTION,
       applicationCategory: "BusinessApplication",
       operatingSystem: "Web",
+      offers: { "@type": "Offer", price: "59", priceCurrency: "GBP" },
       publisher: { "@type": "Organization", name: "Guided Orchestration", url: GO_URL },
     },
   ],
 };
 
 const CHECK_ICONS = [Lock, BadgeCheck, UserCheck];
+const SECURITY_ICONS = [ShieldCheck, KeyRound, Database];
 const USE_CASE_ICONS = [ClipboardCheck, ScrollText, ShieldCheck, Workflow];
 const INTEGRATION_ICONS = [KanbanSquare, MessagesSquare, Braces];
 
@@ -64,7 +70,8 @@ function Section({ id, eyebrow, title, intro, children }: { id: string; eyebrow?
   );
 }
 
-export default function Home() {
+export default async function Home() {
+  const { currency: defaultCurrency, fromGeo } = detectCurrencyWithSource(await headers());
   return (
     <div className="flex min-h-screen flex-col">
       <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(JSON_LD) }} />
@@ -86,6 +93,9 @@ export default function Home() {
             <a href="#integrations" className="hidden text-ink/75 hover:text-ink md:inline">
               Integrations
             </a>
+            <a href="#pricing" className="hidden text-ink/75 hover:text-ink md:inline">
+              Pricing
+            </a>
             <a href="#questions" className="hidden text-ink/75 hover:text-ink md:inline">
               Questions
             </a>
@@ -93,10 +103,10 @@ export default function Home() {
               Sign in
             </a>
             <a
-              href={REQUEST_ACCESS_URL}
+              href={GET_STARTED_URL}
               className="whitespace-nowrap rounded-lg border border-accent/60 px-3 py-1.5 text-[13px] font-semibold text-accent hover:bg-accent/10 sm:text-sm"
             >
-              Request access
+              Start free trial
             </a>
           </nav>
         </div>
@@ -123,14 +133,14 @@ export default function Home() {
               For organisations where requirements, policies and decisions are shared across teams, and where you need to show what was agreed and by whom.
             </p>
             <div className="mt-8 flex flex-wrap items-center gap-3">
-              <a href={REQUEST_ACCESS_URL} className={primary}>
-                Request access <ArrowRight className="h-4 w-4" aria-hidden="true" />
+              <a href={GET_STARTED_URL} className={primary}>
+                Start 14-day free trial <ArrowRight className="h-4 w-4" aria-hidden="true" />
               </a>
               <Link href="/demo" className={secondary}>
                 Try the demo
               </Link>
             </div>
-            <p className="mt-4 text-sm text-muted">The demo takes about three minutes. No sign-up.</p>
+            <p className="mt-4 text-sm text-muted">Work email required for trials · No card needed · Demo takes three minutes.</p>
           </div>
         </section>
 
@@ -146,8 +156,18 @@ export default function Home() {
           <ProductShots />
         </Section>
 
-        {/* 4. What you can check */}
-        <Section id="checks" title="Built to be checked, not trusted">
+        {/* 4. Product screenshots */}
+        <Section
+          id="screenshots"
+          eyebrow="Inside Knowledge Lock"
+          title="A closer look at every stage"
+          intro="Select any screen to inspect it full size and step through the workflow."
+        >
+          <ScreenshotGallery />
+        </Section>
+
+        {/* 5. What you can check */}
+        <Section id="checks" title="Zero silent edits. Verifiable by anyone.">
           <ul className="grid gap-4 md:grid-cols-3">
             {CHECKS.map((c, i) => {
               const Icon = CHECK_ICONS[i];
@@ -181,44 +201,43 @@ export default function Home() {
         </Section>
 
         {/* 6. Integrations */}
-        <Section id="integrations" eyebrow="Integrations" title="Works where your teams already work">
+        <Section id="integrations" eyebrow="Integrations" title="Works where your teams and AI agents already work">
           <ul className="grid gap-4 md:grid-cols-3">
             {INTEGRATIONS.map((x, i) => {
               const Icon = INTEGRATION_ICONS[i];
               return (
-              <li key={x.title} className="rounded-2xl border border-ink/15 p-6">
-                <Icon className="h-5 w-5 text-accent" aria-hidden="true" />
-                <h3 className="mt-3 font-bold">{x.title}</h3>
-                <p className="mt-1.5 text-sm leading-relaxed text-ink/80 sm:text-base">{x.text}</p>
-              </li>
+                <li key={x.title} className="rounded-2xl border border-ink/15 p-6">
+                  <Icon className="h-5 w-5 text-accent" aria-hidden="true" />
+                  <h3 className="mt-3 font-bold">{x.title}</h3>
+                  <p className="mt-1.5 text-sm leading-relaxed text-ink/80 sm:text-base">{x.text}</p>
+                </li>
               );
             })}
           </ul>
         </Section>
 
-        {/* 7. Early access */}
-        <section id="early-access" aria-labelledby="early-access-title" className="border-t border-ink/10 py-16 sm:py-24">
-          <div className="rounded-3xl border border-accent/40 bg-surface p-6 sm:p-10">
-            <p className="font-mono text-xs font-semibold uppercase tracking-wider text-accent">Early access</p>
-            <h2 id="early-access-title" className="mt-2 max-w-2xl text-2xl font-bold tracking-tight [text-wrap:balance] sm:text-4xl">
-              Open to a small group of design partners
-            </h2>
-            <p className="mt-4 max-w-2xl text-base leading-relaxed text-ink/80 sm:text-lg">
-              We&apos;re working with a small number of organisations on a hosted pilot, shaped around a real piece of their work. Partners get direct
-              input into what we build next.
-            </p>
-            <div className="mt-8 flex flex-wrap items-center gap-3">
-              <a href={REQUEST_ACCESS_URL} className={primary}>
-                Request access <ArrowRight className="h-4 w-4" aria-hidden="true" />
-              </a>
-              <a href={TALK_TO_US_URL} className={secondary}>
-                Talk to us <ArrowUpRight className="h-4 w-4" aria-hidden="true" />
-              </a>
-            </div>
-          </div>
-        </section>
+        {/* 7. Security & data */}
+        <Section id="security" eyebrow="Security & data" title="Designed for regulated teams">
+          <ul className="grid gap-4 md:grid-cols-3">
+            {SECURITY_POINTS.map((s, i) => {
+              const Icon = SECURITY_ICONS[i];
+              return (
+                <li key={s.title} className="rounded-2xl border border-ink/15 bg-surface p-6">
+                  <Icon className="h-5 w-5 text-accent" aria-hidden="true" />
+                  <h3 className="mt-3 font-bold">{s.title}</h3>
+                  <p className="mt-1.5 text-sm leading-relaxed text-ink/80 sm:text-base">{s.text}</p>
+                </li>
+              );
+            })}
+          </ul>
+        </Section>
 
-        {/* 8. Questions */}
+        {/* 9. Pricing */}
+        <Section id="pricing" eyebrow="Pricing" title="Simple team plans with predictable AI limits">
+          <PricingSection defaultCurrency={defaultCurrency} fromGeo={fromGeo} />
+        </Section>
+
+        {/* 9. Questions */}
         <Section id="questions" eyebrow="Questions" title="Common questions">
           <div className="max-w-3xl divide-y divide-ink/10 border-y border-ink/10">
             {FAQS.map((f) => (
@@ -236,7 +255,7 @@ export default function Home() {
         </Section>
       </main>
 
-      {/* 9. Footer */}
+      {/* 10. Footer */}
       <footer className="border-t border-ink/10">
         <div className="mx-auto flex max-w-6xl flex-col gap-3 px-4 py-8 text-sm text-muted sm:flex-row sm:justify-between sm:gap-8 sm:px-6">
           <span>
@@ -247,6 +266,9 @@ export default function Home() {
             .
           </span>
           <nav aria-label="Footer" className="flex shrink-0 gap-5">
+            <a href={`${GO_URL}/docs/knowledge-lock-api`} className="hover:text-ink">
+              API &amp; MCP docs
+            </a>
             <a href={`${GO_URL}/privacy`} className="hover:text-ink">
               Privacy
             </a>

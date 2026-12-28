@@ -4,6 +4,7 @@ import { signOut, switchOrg } from "@/app/app/actions";
 import type { AppContext } from "@/lib/app/context";
 import { ROLE_LABEL } from "@/lib/app/roles";
 import { longDate } from "@/lib/app/orgs";
+import { checkBillingWritable, trialDaysLeft } from "@/lib/app/plans";
 import AppNav, { type NavGroup, type NavLink } from "./AppNav";
 
 const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL || "https://guidedorchestration.com";
@@ -65,6 +66,7 @@ export default function AppShell({ ctx, children }: { ctx: AppContext; children:
       label: "Organisation settings",
       links: owner
         ? [
+            { href: "/app/billing", label: "Billing" },
             { href: "/app/integrations", label: "Integrations" },
             { href: "/app/api-keys", label: "API keys" },
           ]
@@ -74,11 +76,14 @@ export default function AppShell({ ctx, children }: { ctx: AppContext; children:
       label: "You",
       links: [
         { href: "/app/profile", label: "Profile and passkeys" },
+        { href: "/app/new-org", label: "New organisation" },
         { href: "/app/guide", label: "Guide" },
       ],
     },
     { label: "Guided Orchestration", links: ctx.admin ? [{ href: "/app/admin", label: "Admin" }] : [] },
   ];
+  const billingWrite = ctx.current ? checkBillingWritable(ctx.current) : null;
+  const trialDays = ctx.current?.billingStatus === "trialing" ? trialDaysLeft(ctx.current.trialEndsAt) : null;
   return (
     <div className="flex min-h-screen flex-col">
       <header className="sticky top-0 z-40 border-b border-ink/10 bg-bg/85 backdrop-blur-md">
@@ -116,6 +121,49 @@ export default function AppShell({ ctx, children }: { ctx: AppContext; children:
             {owner ? (
               <Link href="/app/team#close" className="font-semibold text-steel underline hover:text-ink">
                 Download or cancel
+              </Link>
+            ) : null}
+          </p>
+        </div>
+      ) : ctx.current && billingWrite && !billingWrite.writable ? (
+        <div role="status" className="border-b border-bad/40 bg-surface">
+          <p className="mx-auto flex max-w-6xl flex-wrap items-center gap-x-2 gap-y-1 px-4 py-2.5 text-sm sm:px-6">
+            <AlertTriangle className="h-4 w-4 shrink-0 text-bad" />
+            <span className="font-semibold text-bad">
+              {billingWrite.reason === "trial_expired" ? "Your 14-day free trial has ended." : `${ctx.current.orgName} is read-only.`}
+            </span>
+            <span className="text-ink/80">
+              Locked records stay readable, verifiable and exportable.
+            </span>
+            {owner ? (
+              <Link href="/app/billing" className="font-semibold text-steel underline hover:text-ink">
+                Choose a plan
+              </Link>
+            ) : null}
+          </p>
+        </div>
+      ) : ctx.current?.billingStatus === "past_due" ? (
+        <div role="status" className="border-b border-warn/50 bg-surface">
+          <p className="mx-auto flex max-w-6xl flex-wrap items-center gap-x-2 gap-y-1 px-4 py-2.5 text-sm sm:px-6">
+            <AlertTriangle className="h-4 w-4 shrink-0 text-warn" />
+            <span className="font-semibold text-warn">Payment couldn&apos;t be collected.</span>
+            <span className="text-ink/80">Update your payment method so reviews and integrations keep running.</span>
+            {owner ? (
+              <Link href="/app/billing" className="font-semibold text-steel underline hover:text-ink">
+                Open Billing
+              </Link>
+            ) : null}
+          </p>
+        </div>
+      ) : ctx.current && trialDays !== null && trialDays <= 4 ? (
+        <div role="status" className="border-b border-accent/30 bg-surface">
+          <p className="mx-auto flex max-w-6xl flex-wrap items-center gap-x-2 gap-y-1 px-4 py-2.5 text-sm sm:px-6">
+            <span className="font-semibold text-accent">
+              {trialDays === 0 ? "Your free trial ends today." : `${trialDays} day${trialDays === 1 ? "" : "s"} left in your free trial.`}
+            </span>
+            {owner ? (
+              <Link href="/app/billing" className="font-semibold text-steel underline hover:text-ink">
+                Upgrade on Billing
               </Link>
             ) : null}
           </p>

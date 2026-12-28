@@ -1,9 +1,11 @@
 import { notFound } from "next/navigation";
 import { AccessRequests, CreateOrgForm } from "@/components/app/forms";
-import { approveAccessAction, createOrgAction, dismissAccessAction } from "@/app/app/actions";
+import { AdminPlanOverrideForm } from "@/components/app/BillingControls";
+import { adminSetOrgPlanAction, approveAccessAction, createOrgAction, dismissAccessAction } from "@/app/app/actions";
 import { listAccessRequests } from "@/lib/app/access";
 import { getContext } from "@/lib/app/context";
 import { listOrganisations } from "@/lib/app/orgs";
+import { estimateAiCostUsd, PLANS } from "@/lib/app/plans";
 
 const fmt = (d: Date) => new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric" }).format(d);
 
@@ -21,26 +23,46 @@ export default async function AdminPage() {
   const ctx = await getContext("/app/admin");
   if (!ctx.admin) notFound();
   const [orgs, requests] = await Promise.all([listOrganisations(), listAccessRequests()]);
+  const totalCredits = orgs.reduce((s, o) => s + o.creditsUsed, 0);
+  const totalEstCost = orgs.reduce((s, o) => s + estimateAiCostUsd(o.inputTokens, o.outputTokens), 0);
+
   return (
-    <div className="max-w-5xl">
+    <div className="max-w-6xl">
       <p className="text-sm font-semibold text-accent">Admin</p>
-      <h1 className="mt-2 text-3xl font-semibold tracking-tight">Design partners</h1>
+      <h1 className="mt-2 text-3xl font-semibold tracking-tight">Organisations &amp; usage</h1>
       <p className="mt-2 max-w-2xl text-[15px] text-ink/70">
-        Create an organisation for each design partner and invite its owner. They invite the rest of their team. First record
-        and first lock show how long after the owner joined each happened.
+        Monitor self-serve trials, paid plans, monthly AI credit burn and estimated provider cost, or provision
+        complimentary and Enterprise organisations.
       </p>
 
-      <section className="mt-8">
-        <h2 className="text-lg font-semibold">Access requests ({requests.length})</h2>
-        <AccessRequests
-          approve={approveAccessAction}
-          dismiss={dismissAccessAction}
-          requests={requests.map((r) => ({ ...r, created: fmt(r.createdAt) }))}
-        />
-      </section>
+      <div className="mt-6 grid gap-3 sm:grid-cols-3">
+        <div className="rounded-xl border border-ink/15 bg-surface p-4">
+          <p className="text-xs font-semibold uppercase tracking-wider text-muted">Organisations</p>
+          <p className="mt-1 text-2xl font-bold">{orgs.length}</p>
+        </div>
+        <div className="rounded-xl border border-ink/15 bg-surface p-4">
+          <p className="text-xs font-semibold uppercase tracking-wider text-muted">AI credits (this month)</p>
+          <p className="mt-1 font-mono text-2xl font-bold">{totalCredits.toLocaleString("en-GB")}</p>
+        </div>
+        <div className="rounded-xl border border-ink/15 bg-surface p-4">
+          <p className="text-xs font-semibold uppercase tracking-wider text-muted">Est. AI cost (this month)</p>
+          <p className="mt-1 font-mono text-2xl font-bold">${totalEstCost.toFixed(2)}</p>
+        </div>
+      </div>
+
+      {requests.length ? (
+        <section className="mt-10">
+          <h2 className="text-lg font-semibold">Pending legacy access requests ({requests.length})</h2>
+          <AccessRequests
+            approve={approveAccessAction}
+            dismiss={dismissAccessAction}
+            requests={requests.map((r) => ({ ...r, created: fmt(r.createdAt) }))}
+          />
+        </section>
+      ) : null}
 
       <section className="mt-10">
-        <h2 className="text-lg font-semibold">Create an organisation</h2>
+        <h2 className="text-lg font-semibold">Create a complimentary / Enterprise organisation</h2>
         <div className="mt-4">
           <CreateOrgForm action={createOrgAction} />
         </div>
@@ -50,35 +72,54 @@ export default async function AdminPage() {
         <h2 className="text-lg font-semibold">Organisations ({orgs.length})</h2>
         {orgs.length ? (
           <div className="mt-3 overflow-x-auto">
-          <table className="w-full min-w-[640px] text-left text-sm">
-            <thead className="text-ink/70">
-              <tr className="border-b border-ink/10">
-                <th className="py-2 font-semibold">Name</th>
-                <th className="py-2 font-semibold">People</th>
-                <th className="py-2 font-semibold">Pending invites</th>
-                <th className="py-2 font-semibold">Created</th>
-                <th className="py-2 font-semibold">First record</th>
-                <th className="py-2 font-semibold">First lock</th>
-                <th className="py-2 font-semibold">Reminder</th>
-              </tr>
-            </thead>
-            <tbody>
-              {orgs.map((o) => (
-                <tr key={o.id} className="border-b border-ink/10">
-                  <td className="py-2.5 font-semibold">
-                    {o.name}
-                    {o.deleteAfter ? <span className="block text-xs font-normal text-warn">Closing, deleted {fmt(o.deleteAfter)}</span> : null}
-                  </td>
-                  <td className="py-2.5">{o.members}</td>
-                  <td className="py-2.5">{o.pendingInvites}</td>
-                  <td className="py-2.5">{fmt(o.createdAt)}</td>
-                  <td className="py-2.5">{o.ownerJoinedAt ? after(o.ownerJoinedAt, o.firstRecordAt) : "Owner not joined"}</td>
-                  <td className="py-2.5">{o.ownerJoinedAt ? after(o.ownerJoinedAt, o.firstLockAt) : ""}</td>
-                  <td className="py-2.5">{o.remindedAt ? fmt(o.remindedAt) : ""}</td>
+            <table className="w-full min-w-[920px] text-left text-sm">
+              <thead className="text-ink/70">
+                <tr className="border-b border-ink/10">
+                  <th className="py-2 font-semibold">Name</th>
+                  <th className="py-2 font-semibold">Plan / Override</th>
+                  <th className="py-2 font-semibold">People</th>
+                  <th className="py-2 font-semibold">AI credits (mo)</th>
+                  <th className="py-2 font-semibold">Est. AI cost</th>
+                  <th className="py-2 font-semibold">Created</th>
+                  <th className="py-2 font-semibold">First lock</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {orgs.map((o) => {
+                  const est = estimateAiCostUsd(o.inputTokens, o.outputTokens);
+                  return (
+                    <tr key={o.id} className="border-b border-ink/10 align-top">
+                      <td className="py-2.5 pr-3 font-semibold">
+                        {o.name}
+                        <span className="block text-xs font-normal text-muted">
+                          {PLANS[o.plan].name} · {o.billingStatus}
+                          {o.trialEndsAt && o.billingStatus === "trialing" ? ` (ends ${fmt(o.trialEndsAt)})` : ""}
+                        </span>
+                        {o.deleteAfter ? (
+                          <span className="block text-xs font-normal text-warn">Closing, deleted {fmt(o.deleteAfter)}</span>
+                        ) : null}
+                      </td>
+                      <td className="py-2.5 pr-3">
+                        <AdminPlanOverrideForm
+                          action={adminSetOrgPlanAction}
+                          orgId={o.id}
+                          plan={o.plan}
+                          status={o.billingStatus}
+                        />
+                      </td>
+                      <td className="py-2.5 pr-3">
+                        {o.members}
+                        {o.pendingInvites ? <span className="text-xs text-muted"> (+{o.pendingInvites})</span> : null}
+                      </td>
+                      <td className="py-2.5 pr-3 font-mono">{o.creditsUsed.toLocaleString("en-GB")}</td>
+                      <td className="py-2.5 pr-3 font-mono">${est.toFixed(2)}</td>
+                      <td className="py-2.5 pr-3">{fmt(o.createdAt)}</td>
+                      <td className="py-2.5">{o.ownerJoinedAt ? after(o.ownerJoinedAt, o.firstLockAt) : "Owner not joined"}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
           </div>
         ) : (
           <p className="mt-3 text-sm text-ink/70">None yet.</p>

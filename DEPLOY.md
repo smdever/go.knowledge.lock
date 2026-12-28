@@ -61,7 +61,9 @@ The same repo runs the product when `KL_MODE=app`. It's a second Vercel project 
 3. **Connect → Transaction pooler:** copy the connection string (port 6543) and add `?sslmode=require`. This is `DATABASE_URL`.
 4. **Authentication → URL Configuration:** Site URL `https://app.knowledge-lock.com`. Under Redirect URLs, add `https://app.knowledge-lock.com/**`.
 5. **Authentication → Emails → SMTP settings:** use Resend so sign-in emails aren't rate-limited. Host `smtp.resend.com`, port `465`, user `resend`, password: a Resend API key, sender e.g. `no-reply@knowledge-lock.com` (verify the domain in Resend first).
-6. **Authentication → Emails → Magic link template:** change the link to `{{ .SiteURL }}/auth/callback?token_hash={{ .TokenHash }}&type=email&redirect_to={{ .RedirectTo }}`, so a link requested on a laptop also works when opened on a phone.
+6. **Authentication → Emails → Magic link template:** include both the scanner-proof confirmation link AND the 6-digit code in the same email:
+   - Link: `{{ .SiteURL }}/auth/callback?token_hash={{ .TokenHash }}&type=email&redirect_to={{ .RedirectTo }}`
+   - Code: `{{ .Token }}` (people can type this 6-digit code straight into the browser tab if corporate email scanners interfere with links).
 
 ### 2. Vercel
 Create a second project from this repo (e.g. `knowledge-lock-app`) and add the domain `app.knowledge-lock.com`. Environment variables:
@@ -83,12 +85,30 @@ Create a second project from this repo (e.g. `knowledge-lock-app`) and add the d
 | `KL_API_HOURLY_LIMIT`, `KL_API_DAILY_LIMIT` | Optional. Agent API requests per key per hour (default 1000) and per organisation per day (default 10000) |
 | `KL_SECRETS_KEY` | Recommended. A long random string (`openssl rand -hex 32`) used to encrypt Slack and Teams webhook links and Jira API tokens. If unset, a key derived from `KL_AUTHORITY_PRIVATE_KEY` is used. Changing it means owners must reconnect their channels |
 | `KL_SUPPORT_EMAIL` | Optional. The help address shown in the in-app guide (default `hello@guidedorchestration.com`) |
+| `KL_TRIAL_SALT` | Recommended. Long random string (`openssl rand -hex 32`) used to key SHA-256 hashes in `kl_trial_claims` (falls back to `KL_IP_SALT`) |
+| `KL_TRIAL_GLOBAL_DAILY_CREDITS`, `KL_PAID_GLOBAL_DAILY_CREDITS` | Optional emergency daily global AI credit circuit-breakers (defaults `500` trial, `10000` paid — isolated so trial traffic never impacts paid customers) |
+| `KL_TRIAL_MAX_NEW_ORGS_DAILY` | Optional cap on new self-serve trial workspaces per day (default `25`; emails `KL_ADMIN_EMAILS` if reached) |
+| `NEXT_PUBLIC_TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY` | Cloudflare Turnstile keys for `/get-started` and `/signin` bot protection |
+| `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` | Stripe API secret and webhook signing secret for `/api/stripe/webhook` |
+| `STRIPE_METER_EVENT_NAME` | Optional. Stripe Billing Meter event name for AI credits (default `kl_ai_credits`) |
+| `STRIPE_TAX_ENABLED` | Set to `1` once Stripe Tax is enabled in your Stripe Dashboard |
+| `STRIPE_PRICE_{STARTER,TEAM,BUSINESS}_{GBP,USD}` | Stripe recurring flat monthly Price IDs for each self-serve tier in GBP and USD |
+| `STRIPE_OVERAGE_PRICE_{STARTER,TEAM,BUSINESS}_{GBP,USD}` | Stripe graduated metered overage Price IDs linked to the `kl_ai_credits` meter |
 
-### 3. First sign-in
-Go to app.knowledge-lock.com, sign in with your admin email, open **Admin** and create an organisation for each design partner. Its owner gets an invite and invites the rest of their team from **Team**. Only people with an account, a pending invite or admin rights are sent sign-in links.
+### 3. First sign-in and self-serve onboarding
+New customers visit `https://app.knowledge-lock.com/get-started`, enter a verified work email (consumer webmail, disposable domains and invalid MX domains are blocked), complete Turnstile, verify via the 6-digit code or scanner-proof confirmation link, and start a 14-day no-card trial (one per work domain). Admins (`KL_ADMIN_EMAILS`) can also open **Admin** (`/app/admin`) to view monthly AI credit burn and estimated provider cost, provision complimentary/Enterprise orgs, or override any org's plan and billing status.
 
-### Agent API
-Owners create API keys under **API** (`/app/api-keys`). Agents call `https://app.knowledge-lock.com/api/v1/…` with `Authorization: Bearer kl_live_…`. The API is read-only: list and fetch locks, the policy, ask, check and export. Keys are stored as hashes; the full key is shown once. Docs: guidedorchestration.com/docs/knowledge-lock-api. The demo site returns 404 for `/api/v1`.
+### 4. Stripe setup (flat tiers + graduated metered overages)
+1. Create a Billing Meter with event name `kl_ai_credits` (sum aggregation, customer key `stripe_customer_id`, value key `value`).
+2. Create Products for **Starter**, **Team**, and **Business**. For each product, create:
+   - Flat monthly Prices in **GBP** and **USD** (`STRIPE_PRICE_*`)
+   - Graduated metered monthly Prices linked to `kl_ai_credits` in **GBP** and **USD** where tier 1 (`0` to included credits) is `0` and tier 2 (`inf`) is the per-100-credit overage rate (`STRIPE_OVERAGE_PRICE_*`).
+3. Configure the **Stripe Customer Portal** (allow payment method updates, invoice downloads, plan switches, and cancellations).
+4. Add a webhook endpoint at `https://app.knowledge-lock.com/api/stripe/webhook` subscribed to `checkout.session.completed`, `customer.subscription.created`, `customer.subscription.updated`, `customer.subscription.deleted`, `invoice.payment_failed`, and `invoice.paid`.
+5. `/api/cron/daily` automatically sends Day 10 & Day 13 trial reminders, expires ended trials into read-only mode (locked records stay verifiable/exportable), and flushes unreported hourly AI credits to Stripe Billing Meters idempotently.
+
+### Agent API & MCP
+Owners create API keys under **API keys** (`/app/api-keys`). Agents call `https://app.knowledge-lock.com/api/v1/…` (REST) or `https://app.knowledge-lock.com/api/mcp` (Model Context Protocol) with `Authorization: Bearer kl_live_…`. Both are read-only and enforce active billing + plan API/credit quotas. Keys are stored as hashes; the full key is shown once. Docs: guidedorchestration.com/docs/knowledge-lock-api. The demo site returns 404 for `/api/v1` and `/api/mcp`.
 
 ### Personal signing keys (passkeys)
 People add passkeys on **Profile**; owners can require them under **Team**. Passkeys are tied to the site's address, taken from `KL_APP_URL`, so keep it set to exactly `https://app.knowledge-lock.com`. Passkeys made there won't work on preview deployments or another domain. Only public keys are stored (`kl_passkeys`). At lock time the authority key certifies each passkey used, and the lock's verification checks every signature, in the browser and through the API.

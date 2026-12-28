@@ -1,4 +1,4 @@
-import { Attestation, ConsensusPolicy, ConsensusEvaluationResult } from "./types";
+import type { Attestation, ConsensusPolicy, ConsensusEvaluationResult } from "./types";
 
 /**
  * Deterministic consensus evaluation engine.

@@ -13,6 +13,24 @@ export interface ModelCall {
   schema: OutputSchema;
 }
 
+export interface ModelUsage {
+  provider: ProviderConfig["id"];
+  model: string;
+  inputTokens: number;
+  outputTokens: number;
+  stub: boolean;
+}
+
+export interface ModelTextResult {
+  text: string;
+  usage: ModelUsage;
+}
+
+export interface ModelJsonResult {
+  data: Record<string, unknown>;
+  usage: ModelUsage;
+}
+
 const TIMEOUT_MS = 50_000;
 
 async function post(url: string, headers: Record<string, string>, body: unknown): Promise<unknown> {
@@ -43,10 +61,15 @@ async function post(url: string, headers: Record<string, string>, body: unknown)
   }
 }
 
-/** Calls a provider and returns its text output. Keys stay on the server. */
-export async function callModel(provider: ProviderConfig, call: ModelCall): Promise<string> {
+/** Calls a provider and returns its text output alongside provider token usage. Keys stay on the server. */
+export async function callModelWithUsage(provider: ProviderConfig, call: ModelCall): Promise<ModelTextResult> {
   if (!provider.apiKey) {
-    if (stubEnabled()) return stubResponse(provider.id, call);
+    if (stubEnabled()) {
+      return {
+        text: stubResponse(provider.id, call),
+        usage: { provider: provider.id, model: provider.model, inputTokens: 0, outputTokens: 0, stub: true },
+      };
+    }
     throw new Error(`${provider.label} is not configured.`);
   }
   const maxTokens = call.maxTokens ?? 2000;
@@ -60,7 +83,11 @@ export async function callModel(provider: ProviderConfig, call: ModelCall): Prom
       messages: [{ role: "user", content: call.user }],
     };
     const headers = { "x-api-key": provider.apiKey, "anthropic-version": "2023-06-01" };
-    let data: { content?: { type: string; text?: string }[]; stop_reason?: string };
+    let data: {
+      content?: { type: string; text?: string }[];
+      stop_reason?: string;
+      usage?: { input_tokens?: number; output_tokens?: number };
+    };
     try {
       data = (await post("https://api.anthropic.com/v1/messages", headers, {
         ...request,
@@ -73,7 +100,16 @@ export async function callModel(provider: ProviderConfig, call: ModelCall): Prom
     }
     if (data.stop_reason === "max_tokens") throw new MalformedOutputError("The model's answer was cut off.");
     if (data.stop_reason === "refusal") throw new Error("The model declined to answer.");
-    return (data.content ?? []).filter((c) => c.type === "text").map((c) => c.text ?? "").join("");
+    return {
+      text: (data.content ?? []).filter((c) => c.type === "text").map((c) => c.text ?? "").join(""),
+      usage: {
+        provider: provider.id,
+        model: provider.model,
+        inputTokens: Number(data.usage?.input_tokens ?? 0),
+        outputTokens: Number(data.usage?.output_tokens ?? 0),
+        stub: false,
+      },
+    };
   }
 
   if (provider.id === "openai") {
@@ -89,8 +125,20 @@ export async function callModel(provider: ProviderConfig, call: ModelCall): Prom
           { role: "user", content: call.user },
         ],
       }
-    )) as { choices?: { message?: { content?: string } }[] };
-    return data.choices?.[0]?.message?.content ?? "";
+    )) as {
+      choices?: { message?: { content?: string } }[];
+      usage?: { prompt_tokens?: number; completion_tokens?: number };
+    };
+    return {
+      text: data.choices?.[0]?.message?.content ?? "",
+      usage: {
+        provider: provider.id,
+        model: provider.model,
+        inputTokens: Number(data.usage?.prompt_tokens ?? 0),
+        outputTokens: Number(data.usage?.completion_tokens ?? 0),
+        stub: false,
+      },
+    };
   }
 
   const data = (await post(
@@ -101,8 +149,25 @@ export async function callModel(provider: ProviderConfig, call: ModelCall): Prom
       contents: [{ role: "user", parts: [{ text: call.user }] }],
       generationConfig: { responseMimeType: "application/json", maxOutputTokens: maxTokens * 4 },
     }
-  )) as { candidates?: { content?: { parts?: { text?: string }[] } }[] };
-  return (data.candidates?.[0]?.content?.parts ?? []).map((p) => p.text ?? "").join("");
+  )) as {
+    candidates?: { content?: { parts?: { text?: string }[] } }[];
+    usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number };
+  };
+  return {
+    text: (data.candidates?.[0]?.content?.parts ?? []).map((p) => p.text ?? "").join(""),
+    usage: {
+      provider: provider.id,
+      model: provider.model,
+      inputTokens: Number(data.usageMetadata?.promptTokenCount ?? 0),
+      outputTokens: Number(data.usageMetadata?.candidatesTokenCount ?? 0),
+      stub: false,
+    },
+  };
+}
+
+/** Calls a provider and returns its text output. Keys stay on the server. */
+export async function callModel(provider: ProviderConfig, call: ModelCall): Promise<string> {
+  return (await callModelWithUsage(provider, call)).text;
 }
 
 export class MalformedOutputError extends Error {}
@@ -120,11 +185,21 @@ export function parseJsonObject(text: string): Record<string, unknown> {
   }
 }
 
-/** Calls the model and parses its JSON, retrying once if the output is malformed. */
-export async function callModelJson(provider: ProviderConfig, call: ModelCall): Promise<Record<string, unknown>> {
+/** Calls the model and parses its JSON alongside aggregated token usage, retrying once if malformed. */
+export async function callModelJsonWithUsage(provider: ProviderConfig, call: ModelCall): Promise<ModelJsonResult> {
+  let inputTokens = 0;
+  let outputTokens = 0;
+  let stub = false;
   for (let attempt = 1; ; attempt++) {
     try {
-      return parseJsonObject(await callModel(provider, call));
+      const res = await callModelWithUsage(provider, call);
+      inputTokens += res.usage.inputTokens;
+      outputTokens += res.usage.outputTokens;
+      stub = res.usage.stub;
+      return {
+        data: parseJsonObject(res.text),
+        usage: { provider: provider.id, model: provider.model, inputTokens, outputTokens, stub },
+      };
     } catch (err) {
       if (!(err instanceof MalformedOutputError) || attempt >= 2) {
         if (err instanceof MalformedOutputError) {
@@ -134,4 +209,9 @@ export async function callModelJson(provider: ProviderConfig, call: ModelCall): 
       }
     }
   }
+}
+
+/** Calls the model and parses its JSON, retrying once if the output is malformed. */
+export async function callModelJson(provider: ProviderConfig, call: ModelCall): Promise<Record<string, unknown>> {
+  return (await callModelJsonWithUsage(provider, call)).data;
 }

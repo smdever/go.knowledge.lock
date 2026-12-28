@@ -6,9 +6,9 @@ import { isAppMode } from "@/lib/mode";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Knowledge Lock demo | Guided Orchestration",
+  title: "Knowledge Lock | Signed-off truth for teams and AI",
   description:
-    "See stakeholders and multiple AI models agree on requirements, lock them, and keep teams and agents building from the same signed-off source.",
+    "Stakeholders and AI models agree on requirements, policies and decisions. Knowledge Lock locks the agreed version, so teams and AI agents build from it.",
 };
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {

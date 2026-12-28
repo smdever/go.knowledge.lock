@@ -4,6 +4,7 @@ import { dismissOnboardingAction } from "@/app/app/actions";
 import { getOnboarding, type Onboarding } from "@/lib/app/onboarding";
 import { getContext } from "@/lib/app/context";
 import { listRecords, type RecordSummary } from "@/lib/app/records";
+import { checkBillingWritable } from "@/lib/app/plans";
 import { ROLE_HELP, withArticle } from "@/lib/app/roles";
 
 const DEMO_URL = `${(process.env.NEXT_PUBLIC_KL_DEMO_URL || "https://knowledge-lock.com").replace(/\/$/, "")}/demo`;
@@ -139,21 +140,20 @@ export default async function AppHome() {
     return (
       <section className="max-w-2xl">
         <h1 className="text-3xl font-semibold tracking-tight">{first ? `Welcome, ${first}` : "Welcome"}</h1>
-        {ctx.admin ? (
-          <>
-            <p className="mt-3 text-[15px] leading-relaxed text-ink/75">
-              You&apos;re not in an organisation yet. Set up your first design partner and invite its owner.
-            </p>
-            <Link href="/app/admin" className="mt-6 inline-flex items-center gap-2 rounded-lg bg-accent px-5 py-2.5 text-sm font-semibold text-on-accent hover:bg-accent-hover">
-              Set up an organisation <ArrowRight className="h-4 w-4" />
+        <p className="mt-3 text-[15px] leading-relaxed text-ink/75">
+          You&apos;re signed in as <strong>{ctx.user.email}</strong>, and you&apos;re not in an organisation yet. Create a
+          workspace for your team, or ask an existing owner to invite you.
+        </p>
+        <div className="mt-6 flex flex-wrap items-center gap-3">
+          <Link href="/app/new-org" className="inline-flex items-center gap-2 rounded-lg bg-accent px-5 py-2.5 text-sm font-semibold text-on-accent hover:bg-accent-hover">
+            Create your workspace <ArrowRight className="h-4 w-4" />
+          </Link>
+          {ctx.admin ? (
+            <Link href="/app/admin" className="inline-flex items-center gap-2 rounded-lg border border-ink/20 px-4 py-2.5 text-sm font-semibold hover:border-accent hover:text-accent">
+              Open Admin
             </Link>
-          </>
-        ) : (
-          <p className="mt-3 text-[15px] leading-relaxed text-ink/75">
-            You&apos;re signed in as {ctx.user.email}, but you&apos;re not in an organisation yet. Ask the person who invited
-            you to send a new invite.
-          </p>
-        )}
+          ) : null}
+        </div>
       </section>
     );
 
@@ -163,7 +163,8 @@ export default async function AppHome() {
   const drafts = records.filter((r) => r.status === "draft" && !r.waitingOnMe && !r.archived);
   const locked = records.filter((r) => r.status === "locked" && !r.superseded && !r.retired);
   const archived = records.filter((r) => r.archived || (r.retired && !r.superseded));
-  const canCreate = org.role !== "viewer" && !org.closing;
+  const billingActive = checkBillingWritable(org).writable;
+  const canCreate = org.role !== "viewer" && !org.closing && billingActive;
   const onboarding = await getOnboarding(org.orgId, ctx.user.id, org.role);
 
   return (

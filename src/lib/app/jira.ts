@@ -4,7 +4,9 @@ import { postgresStore } from "@/lib/demo/store/postgres";
 import { appUrl } from "@/lib/mode";
 import type { AppUser } from "./auth";
 import { appDb } from "./db";
-import { AppError, assertOrgOpen, audit, closingDate } from "./orgs";
+import { AppError, audit, closingDate } from "./orgs";
+import { assertJiraAutoCheckAllowed, assertOrgActive, getOrgBilling } from "./entitlements";
+import { effectiveLimits } from "./plans";
 import { checkOrgDrift, currentRetirement, memberRole, orgLock, retiredFor, retiredMessage, type Retirement } from "./records";
 import { seal, unseal } from "./secrets";
 
@@ -114,11 +116,12 @@ async function requireOwner(orgId: string, user: AppUser) {
 async function requireEditor(orgId: string, user: AppUser) {
   const role = await memberRole(orgId, user.id);
   if (role !== "owner" && role !== "signer") throw new DemoError("Only owners and signers can do that.", 403);
+  await assertOrgActive(orgId);
 }
 
 export async function connectJira(orgId: string, user: AppUser, input: { site?: unknown; email?: unknown; token?: unknown }) {
   await requireOwner(orgId, user);
-  await assertOrgOpen(orgId);
+  await assertOrgActive(orgId);
   const site = checkSite(input.site);
   const email = typeof input.email === "string" ? input.email.trim().slice(0, 254) : "";
   const token = typeof input.token === "string" ? input.token.trim() : "";
@@ -134,9 +137,11 @@ export async function connectJira(orgId: string, user: AppUser, input: { site?: 
   const existing = await connRow(orgId);
   const secret = existing ? unseal(existing.secretSealed) : randomBytes(24).toString("base64url");
   const accountName = String(me.displayName ?? email).slice(0, 120);
+  const billing = await getOrgBilling(orgId);
+  const autoCheckDefault = billing ? effectiveLimits(billing.plan, billing.customLimits, billing.overageCapCredits).jiraAutoCheck : false;
   await db`
-    INSERT INTO kl_jira (org_id, site, email, token_sealed, secret_sealed, account_name, connected_by)
-    VALUES (${orgId}, ${site}, ${email}, ${seal(token)}, ${seal(secret)}, ${accountName}, ${user.id})
+    INSERT INTO kl_jira (org_id, site, email, token_sealed, secret_sealed, account_name, auto_check, connected_by)
+    VALUES (${orgId}, ${site}, ${email}, ${seal(token)}, ${seal(secret)}, ${accountName}, ${autoCheckDefault}, ${user.id})
     ON CONFLICT (org_id) DO UPDATE SET site = EXCLUDED.site, email = EXCLUDED.email, token_sealed = EXCLUDED.token_sealed,
       account_name = EXCLUDED.account_name, connected_by = EXCLUDED.connected_by, connected_at = now(), last_error = NULL`;
   await audit(orgId, user, "jira.connected", site, { account: accountName });
@@ -152,6 +157,14 @@ export async function disconnectJira(orgId: string, user: AppUser) {
 
 export async function setAutoCheck(orgId: string, user: AppUser, on: boolean) {
   await requireOwner(orgId, user);
+  await assertOrgActive(orgId);
+  if (on) {
+    const billing = await getOrgBilling(orgId);
+    const limits = billing ? effectiveLimits(billing.plan, billing.customLimits, billing.overageCapCredits) : null;
+    if (limits && !limits.jiraAutoCheck) {
+      throw new AppError("Automatic Jira webhook checks are available on paid plans. You can still run manual Jira checks during your trial.", 402, "plan_limit");
+    }
+  }
   const db = await appDb();
   await db`UPDATE kl_jira SET auto_check = ${on} WHERE org_id = ${orgId}`;
 }
@@ -491,7 +504,7 @@ async function runCheck(
 }
 
 async function connectionFor(orgId: string): Promise<JiraConnection> {
-  await assertOrgOpen(orgId);
+  await assertOrgActive(orgId);
   const conn = await getConnection(orgId);
   if (!conn) throw new DemoError("Jira isn't connected. An owner can connect it on the Integrations page.", 409);
   return conn;
@@ -642,8 +655,12 @@ export async function onNewVersion(orgId: string, parentLockId: string, newLockI
   );
   for (const r of rows.slice(0, 30)) {
     try {
-      if (conn.autoCheck && !r.claimId) await runCheck(conn, { lockId: newLockId, issueKey: r.issueKey, actor: null, auto: true });
-      else await setRemoteLink(conn, orgId, r.issueKey, newLockId);
+      if (conn.autoCheck && !r.claimId) {
+        await assertJiraAutoCheckAllowed(orgId);
+        await runCheck(conn, { lockId: newLockId, issueKey: r.issueKey, actor: null, auto: true });
+      } else {
+        await setRemoteLink(conn, orgId, r.issueKey, newLockId);
+      }
     } catch (err) {
       console.warn("[knowledge-lock] jira new version", r.issueKey, (err as Error).message);
     }
@@ -744,6 +761,7 @@ export async function acceptWebhook(orgId: string, rawBody: string, signature: s
   if (await retiredFor(link.lockId)) return null;
   return async () => {
     try {
+      await assertJiraAutoCheckAllowed(orgId);
       // Skip if the text we check hasn't actually changed (Jira can send several events for one edit).
       const issue = await fetchIssue(conn, link.issueKey);
       if (hashText(issue.text) === link.textHash) return;

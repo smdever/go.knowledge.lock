@@ -2,7 +2,8 @@ import { randomUUID } from "node:crypto";
 import { seal, unseal } from "./secrets";
 import type { AppUser } from "./auth";
 import { appDb } from "./db";
-import { AppError, assertOrgOpen, audit } from "./orgs";
+import { AppError, audit } from "./orgs";
+import { assertOrgActive } from "./entitlements";
 import { appUrl } from "@/lib/mode";
 
 /**
@@ -92,7 +93,7 @@ export async function addChannel(
   input: { kind?: unknown; name?: unknown; url?: unknown; events?: unknown }
 ): Promise<ChannelSummary> {
   await requireOwner(orgId, user);
-  await assertOrgOpen(orgId);
+  await assertOrgActive(orgId);
   const kind: ChannelKind = input.kind === "teams" ? "teams" : "slack";
   const name = typeof input.name === "string" ? input.name.trim().slice(0, 60) : "";
   if (!name) throw new AppError("Give the channel a name, such as #delivery-signoffs.");
@@ -120,7 +121,7 @@ export async function removeChannel(orgId: string, user: AppUser, id: string): P
 /** Sends a test notice and, if it works, un-pauses the channel. */
 export async function testChannel(orgId: string, user: AppUser, id: string, orgName: string): Promise<{ ok: boolean; error?: string }> {
   await requireOwner(orgId, user);
-  await assertOrgOpen(orgId);
+  await assertOrgActive(orgId);
   const db = await appDb();
   const [row] = await db<{ id: string; kind: ChannelKind; urlSealed: string }[]>`
     SELECT id, kind, url_sealed AS "urlSealed" FROM kl_channels WHERE id = ${id} AND org_id = ${orgId} AND removed_at IS NULL`;
