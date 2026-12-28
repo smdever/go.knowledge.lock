@@ -1,3 +1,4 @@
+import type { TransactionSql } from "postgres";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { appDb } from "./db";
 import type { AppUser } from "./auth";
@@ -397,11 +398,24 @@ export async function createOrganisation(
   return { orgId, name, ownerEmail, token };
 }
 
-/** Creates an organisation directly for a verified user (14-day trial if eligible, or pending-payment paid workspace). */
+/**
+ * Creates an organisation directly for a verified user: a 14-day trial if one is wanted and the claim
+ * succeeds, otherwise a workspace waiting for Stripe Checkout.
+ *
+ * Everything that can refuse the request (the names, the owner cap) is checked before the trial is claimed,
+ * and the claim runs in the same transaction as the insert. A failed creation never uses up a domain's trial.
+ */
 export async function createSelfServeOrganisation(
   user: AppUser,
-  input: { name: unknown; userName: unknown; title: unknown; trial: boolean; currency?: Currency }
-): Promise<{ orgId: string; name: string }> {
+  input: {
+    name: unknown;
+    userName: unknown;
+    title: unknown;
+    /** Claims the trial inside the creation transaction. Leave out for a paid workspace. */
+    claimTrial?: (tx: TransactionSql) => Promise<"claimed" | "already_claimed">;
+    currency?: Currency;
+  }
+): Promise<{ orgId: string; name: string; trial: boolean }> {
   const name = typeof input.name === "string" ? input.name.trim().slice(0, 80) : "";
   if (!name) throw new AppError("Enter your organisation's name.");
   await saveProfile(user, input.userName, input.title);
@@ -413,8 +427,9 @@ export async function createSelfServeOrganisation(
     throw new AppError("You can own up to 5 organisations on one account. Contact us if you need more.");
   }
   const orgId = newId("org");
-  await db.begin(async (tx) => {
-    if (input.trial) {
+  const trial = await db.begin(async (tx) => {
+    const startTrial = input.claimTrial ? (await input.claimTrial(tx)) === "claimed" : false;
+    if (startTrial) {
       await tx`
         INSERT INTO kl_organisations (id, name, plan, billing_status, currency, trial_ends_at)
         VALUES (${orgId}, ${name}, 'trial', 'trialing', ${currency}, now() + make_interval(days => ${TRIAL_DAYS}))`;
@@ -424,9 +439,10 @@ export async function createSelfServeOrganisation(
         VALUES (${orgId}, ${name}, 'starter', 'canceled', ${currency})`;
     }
     await tx`INSERT INTO kl_members (org_id, user_id, email, role) VALUES (${orgId}, ${user.id}, ${user.email}, 'owner')`;
+    return startTrial;
   });
-  await audit(orgId, user, "org.created", name, { selfServe: true, trial: input.trial });
-  return { orgId, name };
+  await audit(orgId, user, "org.created", name, { selfServe: true, trial });
+  return { orgId, name, trial };
 }
 
 /** Admin override: switch an organisation's plan/status (e.g. Enterprise or complimentary design partner). */
