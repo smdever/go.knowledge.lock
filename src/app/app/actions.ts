@@ -28,7 +28,7 @@ import {
   type Role,
 } from "@/lib/app/orgs";
 import { isCurrency, isPaidPlanId, type Currency, type PaidPlanId } from "@/lib/app/plans";
-import { checkWorkEmail, claimTrialForEmail, isTrialEligible } from "@/lib/app/work-email";
+import { checkWorkEmail, claimTrialInTransaction, isTrialEligible } from "@/lib/app/work-email";
 import { verifyTurnstile } from "@/lib/app/turnstile";
 import { removePasskey } from "@/lib/app/passkeys";
 import { addChannel, checkSlackId, removeChannel, testChannel } from "@/lib/app/channels";
@@ -222,19 +222,13 @@ export async function createSelfServeOrgAction(_prev: FormState, fd: FormData): 
       await checkWorkEmail(user.email, { skipMx: true });
     }
 
-    let startTrial = mode !== "paid";
-    if (startTrial) {
-      const claimed = await claimTrialForEmail(user.email);
-      if (!claimed) {
-        startTrial = false;
-      }
-    }
-
-    const { orgId } = await createSelfServeOrganisation(user, {
+    // The trial is claimed inside the creation transaction, after the names and owner cap are checked,
+    // so a refused or failed creation never uses up the domain's trial.
+    const { orgId, trial: startTrial } = await createSelfServeOrganisation(user, {
       name: orgName,
       userName: name,
       title,
-      trial: startTrial,
+      claimTrial: mode !== "paid" ? (tx) => claimTrialInTransaction(tx, user.email) : undefined,
       currency,
     });
     (await cookies()).set(ORG_COOKIE, orgId, { ...cookieOptions, maxAge: YEAR });

@@ -1,3 +1,4 @@
+import type { TransactionSql } from "postgres";
 import { createHmac } from "node:crypto";
 import { resolveMx } from "node:dns/promises";
 import { postgresStore } from "@/lib/demo/store/postgres";
@@ -364,22 +365,41 @@ export async function isTrialEligible(email: string): Promise<boolean> {
   return !existing;
 }
 
+export type TrialClaim = "claimed" | "already_claimed";
+
 /**
- * Atomically claims a 14-day trial for this work domain and canonical email.
- * Also enforces the daily global ceiling on new trial orgs (KL_TRIAL_MAX_NEW_ORGS_DAILY).
- * Returns false if already claimed (race-safe).
+ * Claims a 14-day trial for this work domain and canonical email, inside the caller's transaction, so the
+ * claim is kept only if the organisation is created with it. Also enforces the daily ceiling on new trials
+ * (KL_TRIAL_MAX_NEW_ORGS_DAILY), counted from successful claims only: a refused or repeated attempt never
+ * uses up a place.
+ *
+ * Claims are serialised with a transaction-level advisory lock, so two requests from the same domain at the
+ * same moment can't both get a trial, and the daily count is exact. Trial sign-ups are rare enough that the
+ * wait is negligible.
+ *
+ * Throws a 429 when today's ceiling is reached; the caller's transaction then rolls back.
  */
-export async function claimTrialForEmail(email: string): Promise<boolean> {
-  if (isAdmin(email)) return true;
+export async function claimTrialInTransaction(tx: TransactionSql, email: string): Promise<TrialClaim> {
+  if (isAdmin(email)) return "claimed";
   const parsed = parseWorkEmail(email);
   const domainHash = hashTrialClaim("domain", parsed.registrableDomain);
   const emailHash = hashTrialClaim("email", parsed.canonical);
 
+  await tx`SELECT pg_advisory_xact_lock(hashtext('kl-trial-claims'))`;
+  const [existing] = await tx`
+    SELECT 1 FROM kl_trial_claims
+    WHERE (kind = 'domain' AND hash = ${domainHash}) OR (kind = 'email' AND hash = ${emailHash})
+    LIMIT 1`;
+  if (existing) return "already_claimed";
+
   const maxDaily = Number(process.env.KL_TRIAL_MAX_NEW_ORGS_DAILY || 25);
-  const day = new Date().toISOString().slice(0, 10);
-  const todayCount = await postgresStore.incrementUsage(`trial-new-orgs:${day}`, 1);
-  if (todayCount > maxDaily) {
-    if (todayCount === maxDaily + 1) void alertAdminsTrialCap(maxDaily).catch(() => {});
+  const [today] = await tx<{ n: number }[]>`
+    SELECT count(*)::int AS n FROM kl_trial_claims
+    WHERE kind = 'domain' AND claimed_at >= (date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')`;
+  if ((today?.n ?? 0) >= maxDaily) {
+    const day = new Date().toISOString().slice(0, 10);
+    const refusals = await postgresStore.incrementUsage(`trial-cap-alert:${day}`, 1).catch(() => 0);
+    if (refusals === 1) void alertAdminsTrialCap(maxDaily).catch(() => {});
     throw new AppError(
       "We've hit today's limit for new free trials. Please try again tomorrow, or contact us if you'd like to get started today.",
       429,
@@ -387,19 +407,16 @@ export async function claimTrialForEmail(email: string): Promise<boolean> {
     );
   }
 
-  const db = await appDb();
-  return db.begin(async (tx) => {
-    const [existing] = await tx`
-      SELECT 1 FROM kl_trial_claims
-      WHERE (kind = 'domain' AND hash = ${domainHash}) OR (kind = 'email' AND hash = ${emailHash})
-      LIMIT 1`;
-    if (existing) return false;
-    await tx`
-      INSERT INTO kl_trial_claims (kind, hash)
-      VALUES ('domain', ${domainHash}), ('email', ${emailHash})
-      ON CONFLICT (kind, hash) DO NOTHING`;
-    return true;
-  });
+  const inserted = await tx`
+    INSERT INTO kl_trial_claims (kind, hash)
+    VALUES ('domain', ${domainHash}), ('email', ${emailHash})
+    ON CONFLICT (kind, hash) DO NOTHING
+    RETURNING kind`;
+  if (inserted.length < 2) {
+    // Another claim won in between (only possible if the advisory lock were bypassed). Undo this one.
+    throw new AppError("Someone from your organisation has just started a trial. Reload the page and try again.", 409);
+  }
+  return "claimed";
 }
 
 async function alertAdminsTrialCap(limit: number) {
