@@ -90,6 +90,7 @@ Create a second project from this repo (e.g. `knowledge-lock-app`) and add the d
 | `KL_TRIAL_MAX_NEW_ORGS_DAILY` | Optional cap on new self-serve trial workspaces per day (default `25`; emails `KL_ADMIN_EMAILS` if reached) |
 | `NEXT_PUBLIC_TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY` | Cloudflare Turnstile keys for `/get-started` and `/signin` bot protection |
 | `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` | Stripe API secret and webhook signing secret for `/api/stripe/webhook` |
+| `KL_PAST_DUE_GRACE_DAYS` | Optional. Days a paid workspace keeps working after a payment first fails, while Stripe retries the card (default `14`, `0` locks at once). Match it to the retry schedule in Stripe's Subscriptions and emails settings |
 | `STRIPE_METER_EVENT_NAME` | Optional. Stripe Billing Meter event name for AI credits (default `kl_ai_credits`) |
 | `STRIPE_TAX_ENABLED` | Set to `1` once Stripe Tax is enabled in your Stripe Dashboard |
 | `STRIPE_PRICE_{STARTER,TEAM,BUSINESS}_{GBP,USD}` | Stripe recurring flat monthly Price IDs for each self-serve tier in GBP and USD |
@@ -104,7 +105,8 @@ New customers visit `https://app.knowledge-lock.com/get-started`, enter a verifi
    - Flat monthly Prices in **GBP** and **USD** (`STRIPE_PRICE_*`)
    - Graduated metered monthly Prices linked to `kl_ai_credits` in **GBP** and **USD** where tier 1 (`0` to included credits) is `0` and tier 2 (`inf`) is the per-100-credit overage rate (`STRIPE_OVERAGE_PRICE_*`).
 3. Configure the **Stripe Customer Portal** (allow payment method updates, invoice downloads, plan switches, and cancellations).
-4. Add a webhook endpoint at `https://app.knowledge-lock.com/api/stripe/webhook` subscribed to `checkout.session.completed`, `customer.subscription.created`, `customer.subscription.updated`, `customer.subscription.deleted`, `invoice.payment_failed`, and `invoice.paid`.
+4. Add a webhook endpoint at `https://app.knowledge-lock.com/api/stripe/webhook` subscribed to `checkout.session.completed`, `customer.subscription.created`, `customer.subscription.updated`, `customer.subscription.deleted`, `invoice.payment_failed`, and `invoice.paid`. Each event re-reads the subscription from Stripe and applies its live status, so late or out-of-order events can't leave a workspace in an old state, and a subscription other than the workspace's current one never changes its status. If handling an event fails, the endpoint returns 500 and Stripe's retry processes it again.
+6. In Stripe's **Subscriptions and emails** settings, choose what happens when all retries for a payment fail (cancel the subscription or mark it unpaid). Either way the workspace goes read-only once `KL_PAST_DUE_GRACE_DAYS` have passed since the first failure.
 5. `/api/cron/daily` automatically sends Day 10 & Day 13 trial reminders, expires ended trials into read-only mode (locked records stay verifiable/exportable), and flushes unreported hourly AI credits to Stripe Billing Meters idempotently.
 
 ### Agent API & MCP

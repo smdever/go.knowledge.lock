@@ -91,6 +91,22 @@ test("checkBillingWritable enforces trial expiry and lapsed read-only states", (
   assert.deepEqual(checkBillingWritable({ plan: "complimentary", billingStatus: "complimentary", trialEndsAt: null }, now), {
     writable: true,
   });
+  // A failed payment keeps working for the grace period (default 14 days) while Stripe retries.
+  const failedDaysAgo = (d: number) => new Date(now.getTime() - d * 86_400_000);
+  assert.deepEqual(
+    checkBillingWritable({ plan: "team", billingStatus: "past_due", trialEndsAt: null, pastDueSince: failedDaysAgo(3) }, now),
+    { writable: true }
+  );
+  assert.deepEqual(
+    checkBillingWritable({ plan: "team", billingStatus: "past_due", trialEndsAt: null, pastDueSince: failedDaysAgo(15) }, now),
+    { writable: false, reason: "plan_inactive" }
+  );
+  process.env.KL_PAST_DUE_GRACE_DAYS = "0";
+  assert.deepEqual(
+    checkBillingWritable({ plan: "team", billingStatus: "past_due", trialEndsAt: null, pastDueSince: failedDaysAgo(0.01) }, now),
+    { writable: false, reason: "plan_inactive" }
+  );
+  delete process.env.KL_PAST_DUE_GRACE_DAYS;
   assert.equal(trialDaysLeft(future, now), 4);
   assert.equal(trialDaysLeft(past, now), 0);
 });

@@ -1,7 +1,7 @@
 import { databaseUrl, ensureSchema, markSchema, schemaIsCurrent, sql } from "@/lib/demo/store/postgres";
 
 /** Bump when the statements below change (see schemaIsCurrent). */
-const APP_SCHEMA_VERSION = 10;
+const APP_SCHEMA_VERSION = 11;
 
 const g = globalThis as unknown as { __klAppSchema?: Promise<void> };
 
@@ -302,6 +302,26 @@ export async function appDb() {
       await db`
         CREATE TRIGGER kl_audit_append_only BEFORE UPDATE OR DELETE ON kl_audit
         FOR EACH ROW EXECUTE FUNCTION kl_forbid_change()`;
+      // v11: when a paid organisation's payment first failed, for the grace period while Stripe retries.
+      // Kept by a trigger, so every write of billing_status (webhooks, admin overrides) keeps it right.
+      await db`ALTER TABLE kl_organisations ADD COLUMN IF NOT EXISTS past_due_since timestamptz`;
+      await db`
+        CREATE OR REPLACE FUNCTION kl_track_past_due() RETURNS trigger AS $$
+        BEGIN
+          -- Updates that don't set past_due_since carry the old value, so repeated failures keep the first date.
+          IF NEW.billing_status = 'past_due' THEN
+            NEW.past_due_since := coalesce(NEW.past_due_since, now());
+          ELSE
+            NEW.past_due_since := NULL;
+          END IF;
+          RETURN NEW;
+        END;
+        $$ LANGUAGE plpgsql`;
+      await db`DROP TRIGGER IF EXISTS kl_organisations_past_due ON kl_organisations`;
+      await db`
+        CREATE TRIGGER kl_organisations_past_due BEFORE INSERT OR UPDATE OF billing_status, past_due_since ON kl_organisations
+        FOR EACH ROW EXECUTE FUNCTION kl_track_past_due()`;
+      await db`UPDATE kl_organisations SET past_due_since = now() WHERE billing_status = 'past_due' AND past_due_since IS NULL`;
       await markSchema(db, "app", APP_SCHEMA_VERSION);
     })().catch((err) => {
       g.__klAppSchema = undefined;
