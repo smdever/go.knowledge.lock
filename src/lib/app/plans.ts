@@ -292,12 +292,34 @@ export interface BillingWriteCheck {
   reason?: "trial_expired" | "plan_inactive";
 }
 
+/**
+ * Days a paid organisation keeps working after a payment first fails, while Stripe retries the card.
+ * KL_PAST_DUE_GRACE_DAYS overrides it (0 locks at once, as before). Match it to the retry schedule in
+ * Stripe's Subscriptions and emails settings.
+ */
+export function pastDueGraceDays(): number {
+  const raw = Number(process.env.KL_PAST_DUE_GRACE_DAYS);
+  return Number.isFinite(raw) && raw >= 0 ? Math.min(raw, 60) : 14;
+}
+
+/** When a past-due organisation stops being writable, or null if it isn't past due. */
+export function pastDueGraceEndsAt(billing: { billingStatus: BillingStatus; pastDueSince?: Date | null }): Date | null {
+  if (billing.billingStatus !== "past_due" || !billing.pastDueSince) return null;
+  return new Date(billing.pastDueSince.getTime() + pastDueGraceDays() * 86_400_000);
+}
+
 /** Whether the organisation's billing state permits mutations, AI calls, Jira auto-checks, API and MCP. */
 export function checkBillingWritable(
-  billing: { plan: PlanId; billingStatus: BillingStatus; trialEndsAt: Date | null },
+  billing: { plan: PlanId; billingStatus: BillingStatus; trialEndsAt: Date | null; pastDueSince?: Date | null },
   now = new Date()
 ): BillingWriteCheck {
   if (billing.billingStatus === "complimentary" || billing.billingStatus === "active") return { writable: true };
+  if (billing.billingStatus === "past_due") {
+    // A failed payment keeps working for the grace period while Stripe retries the card.
+    const graceEnds = pastDueGraceEndsAt(billing);
+    if (graceEnds && graceEnds.getTime() > now.getTime()) return { writable: true };
+    return { writable: false, reason: "plan_inactive" };
+  }
   if (billing.billingStatus === "trialing") {
     if (billing.trialEndsAt && billing.trialEndsAt.getTime() <= now.getTime()) {
       return { writable: false, reason: "trial_expired" };

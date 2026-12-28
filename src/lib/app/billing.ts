@@ -10,6 +10,7 @@ import {
   isCurrency,
   isPaidPlanId,
   PAID_PLANS,
+  pastDueGraceEndsAt,
   PLANS,
   type BillingStatus,
   type Currency,
@@ -109,6 +110,12 @@ export async function createCheckoutSession(
   const { basePriceId, overagePriceId } = stripePriceIds(planRaw, currency);
   const customerId = await ensureStripeCustomer(orgId, org.orgName, actor.email);
   const stripe = getStripe();
+  // Our own status can lag behind Stripe (a webhook still on its way), so ask Stripe too: a second
+  // subscription would charge the organisation twice.
+  const existingSubs = await stripe.subscriptions.list({ customer: customerId, status: "all", limit: 20 });
+  if (existingSubs.data.some((s) => LIVE_STRIPE_STATUSES.has(s.status))) {
+    throw new AppError("You already have a subscription. Use Manage billing to switch plans or update your card.");
+  }
   const lineItems: Stripe.Checkout.SessionCreateParams.LineItem[] = [
     { price: basePriceId, quantity: 1 },
     ...(overagePriceId ? [{ price: overagePriceId }] : []),
@@ -251,12 +258,21 @@ export async function cancelOrgSubscriptionOnClosure(orgId: string): Promise<voi
 
 // ---------- Stripe Webhook handling ----------
 
-function mapStripeStatus(status: Stripe.Subscription.Status): BillingStatus {
+/**
+ * Our billing status for a Stripe subscription status, or null when it should change nothing:
+ * an incomplete subscription hasn't been paid for yet (3-D Secure, delayed payment methods), and one
+ * that expired incomplete never started, so neither should end a trial or a working plan.
+ */
+function mapStripeStatus(status: Stripe.Subscription.Status): BillingStatus | null {
   if (status === "active") return "active";
   if (status === "trialing") return "trialing";
   if (status === "past_due" || status === "unpaid") return "past_due";
+  if (status === "incomplete" || status === "incomplete_expired") return null;
   return "canceled";
 }
+
+/** Subscription statuses that are still billing (or about to). */
+const LIVE_STRIPE_STATUSES = new Set<string>(["active", "trialing", "past_due", "unpaid"]);
 
 function subscriptionPeriod(sub: Stripe.Subscription): { start: Date | null; end: Date | null } {
   const item = sub.items?.data?.[0];
@@ -293,21 +309,215 @@ async function emailOrgOwners(orgId: string, mail: ReturnType<typeof noticeEmail
   }
 }
 
+interface StripeOrg {
+  id: string;
+  name: string;
+  plan: string;
+  billingStatus: string;
+  stripeSubscriptionId: string | null;
+}
+
 async function findOrgForStripe(orgIdHint?: string | null, customerId?: string | null, subscriptionId?: string | null) {
   const db = await appDb();
+  const cols = db`id, name, plan, billing_status AS "billingStatus", stripe_subscription_id AS "stripeSubscriptionId"`;
   if (orgIdHint) {
-    const [o] = await db<{ id: string; name: string; plan: string }[]>`SELECT id, name, plan FROM kl_organisations WHERE id = ${orgIdHint}`;
+    const [o] = await db<StripeOrg[]>`SELECT ${cols} FROM kl_organisations WHERE id = ${orgIdHint}`;
     if (o) return o;
   }
   if (subscriptionId) {
-    const [o] = await db<{ id: string; name: string; plan: string }[]>`SELECT id, name, plan FROM kl_organisations WHERE stripe_subscription_id = ${subscriptionId}`;
+    const [o] = await db<StripeOrg[]>`SELECT ${cols} FROM kl_organisations WHERE stripe_subscription_id = ${subscriptionId}`;
     if (o) return o;
   }
   if (customerId) {
-    const [o] = await db<{ id: string; name: string; plan: string }[]>`SELECT id, name, plan FROM kl_organisations WHERE stripe_customer_id = ${customerId}`;
+    const [o] = await db<StripeOrg[]>`SELECT ${cols} FROM kl_organisations WHERE stripe_customer_id = ${customerId}`;
     if (o) return o;
   }
   return null;
+}
+
+function idOf(ref: string | { id: string } | null | undefined): string | null {
+  if (!ref) return null;
+  return typeof ref === "string" ? ref : ref.id ?? null;
+}
+
+/** The subscription an invoice belongs to, if any. */
+function invoiceSubscriptionId(inv: Stripe.Invoice): string | null {
+  const fromParent = inv.parent?.subscription_details?.subscription;
+  if (fromParent) return idOf(fromParent);
+  const legacy = (inv as unknown as { subscription?: string | { id: string } | null }).subscription;
+  return idOf(legacy ?? null);
+}
+
+type SyncOutcome =
+  | { applied: false; org: StripeOrg | null; reason: string }
+  | { applied: true; org: StripeOrg; from: string; to: BillingStatus | "unchanged"; ended: boolean };
+
+/**
+ * Brings an organisation's billing in line with a subscription as Stripe has it now.
+ *
+ * Every subscription, checkout and invoice event lands here and re-reads the subscription from Stripe, so
+ * events that arrive late or out of order can't leave an organisation in an old state: whatever arrives
+ * last applies the live status. A subscription other than the organisation's current one never changes
+ * its status, so cancelling a duplicate subscription can't lock a workspace that is still paying.
+ */
+async function syncSubscription(
+  stripe: Stripe,
+  subscriptionId: string,
+  opts: { orgIdHint?: string | null; resetUsageAlerts?: boolean } = {}
+): Promise<SyncOutcome> {
+  const sub = await stripe.subscriptions.retrieve(subscriptionId);
+  const customerId = idOf(sub.customer as string | { id: string } | null);
+  const org = await findOrgForStripe(sub.metadata?.orgId || opts.orgIdHint, customerId, sub.id);
+  if (!org) return { applied: false, org: null, reason: "no organisation for this subscription" };
+  if (org.billingStatus === "complimentary") return { applied: false, org, reason: "complimentary" };
+
+  const db = await appDb();
+  const status = mapStripeStatus(sub.status);
+  const current = org.stripeSubscriptionId;
+  const live = LIVE_STRIPE_STATUSES.has(sub.status);
+
+  if (current && current !== sub.id) {
+    const currentIsLive = org.billingStatus === "active" || org.billingStatus === "past_due";
+    if (!live) return { applied: false, org, reason: "not the current subscription" };
+    if (currentIsLive) {
+      // Two live subscriptions for one organisation (two checkouts at once). Keep the current one and flag it.
+      console.warn("[knowledge-lock] second live Stripe subscription", org.id, sub.id, "current", current);
+      await audit(org.id, null, "billing.duplicate_subscription", org.name, { subscriptionId: sub.id, current });
+      return { applied: false, org, reason: "duplicate live subscription" };
+    }
+    // The stored subscription has ended; this live one replaces it.
+  }
+
+  if (status === null) {
+    // Not paid for yet: remember the customer, change nothing else.
+    await db`
+      UPDATE kl_organisations SET stripe_customer_id = coalesce(stripe_customer_id, ${customerId})
+      WHERE id = ${org.id}`;
+    return { applied: false, org, reason: `subscription ${sub.status}` };
+  }
+
+  if (status === "canceled") {
+    if (current !== sub.id) return { applied: false, org, reason: "not the current subscription" };
+    const rows = await db`
+      UPDATE kl_organisations
+      SET billing_status = 'canceled', stripe_subscription_id = NULL
+      WHERE id = ${org.id} AND stripe_subscription_id = ${sub.id} AND billing_status <> 'complimentary'
+      RETURNING id`;
+    if (!rows.length) return { applied: false, org, reason: "not the current subscription" };
+    return { applied: true, org, from: org.billingStatus, to: "canceled", ended: true };
+  }
+
+  const resolved = resolvePlanFromSubscription(sub);
+  // A trial that upgrades without a recognisable price still leaves the trial plan.
+  const plan = resolved.plan ?? (org.plan === "trial" ? "starter" : null);
+  const { start, end } = subscriptionPeriod(sub);
+  const resetAlerts = Boolean(opts.resetUsageAlerts);
+  const rows = await db`
+    UPDATE kl_organisations
+    SET plan = coalesce(${plan}, plan),
+        currency = coalesce(${resolved.currency}, currency),
+        billing_status = ${status},
+        stripe_customer_id = coalesce(${customerId}, stripe_customer_id),
+        stripe_subscription_id = ${sub.id},
+        current_period_start = coalesce(${start}, current_period_start, now()),
+        current_period_end = coalesce(${end}, current_period_end),
+        overage_cap_credits = CASE WHEN plan = 'trial' THEN NULL ELSE overage_cap_credits END,
+        usage_alert_period = CASE WHEN ${resetAlerts} THEN NULL ELSE usage_alert_period END,
+        usage_alert_level = CASE WHEN ${resetAlerts} THEN NULL ELSE usage_alert_level END
+    WHERE id = ${org.id} AND billing_status <> 'complimentary'
+    RETURNING id`;
+  if (!rows.length) return { applied: false, org, reason: "complimentary" };
+  if (org.billingStatus !== status || current !== sub.id) {
+    await audit(org.id, null, status === "active" ? "billing.subscription_active" : "billing.subscription_updated", plan ?? org.plan, {
+      status,
+      stripeStatus: sub.status,
+    });
+  }
+  return { applied: true, org, from: org.billingStatus, to: status, ended: false };
+}
+
+async function emailSubscriptionEnded(org: StripeOrg) {
+  await audit(org.id, null, "billing.subscription_canceled", org.name);
+  await emailOrgOwners(
+    org.id,
+    noticeEmail({
+      orgName: org.name,
+      subject: `${org.name}'s Knowledge Lock subscription has ended`,
+      heading: "Your subscription has ended",
+      lines: [
+        `${org.name} is now read-only. Every locked record you created stays readable, cryptographically verifiable and exportable.`,
+        "New drafts, AI reviews, Jira checks, API and MCP calls are paused until you restart a plan.",
+      ],
+      cta: "Open Billing",
+      url: `${appUrl()}/app/billing`,
+    })
+  );
+}
+
+async function emailPaymentFailed(org: StripeOrg) {
+  const db = await appDb();
+  const [row] = await db<{ pastDueSince: Date | null }[]>`
+    SELECT past_due_since AS "pastDueSince" FROM kl_organisations WHERE id = ${org.id}`;
+  const graceEnds = pastDueGraceEndsAt({ billingStatus: "past_due", pastDueSince: row?.pastDueSince ?? null });
+  const stillWorking = graceEnds && graceEnds.getTime() > Date.now();
+  await audit(org.id, null, "billing.payment_failed", org.name);
+  await emailOrgOwners(
+    org.id,
+    noticeEmail({
+      orgName: org.name,
+      subject: `Action needed: payment failed for ${org.name}`,
+      heading: "Payment couldn't be collected",
+      lines: stillWorking
+        ? [
+            `Stripe couldn't collect the latest invoice for ${org.name} on Knowledge Lock. It will try the card again over the next few days.`,
+            `Everything keeps working until ${longDate(graceEnds)}. Update your payment method on the Billing page before then, or reviews, the API and integrations will pause. Locked records always stay readable.`,
+          ]
+        : [
+            `Stripe couldn't collect the latest invoice for ${org.name} on Knowledge Lock.`,
+            "Reviews, the API and integrations are paused until the payment goes through. Locked records stay readable. Update your payment method on the Billing page to carry on.",
+          ],
+      cta: "Update payment method",
+      url: `${appUrl()}/app/billing`,
+    })
+  );
+}
+
+async function processStripeEvent(stripe: Stripe, event: Stripe.Event): Promise<void> {
+  if (event.type === "checkout.session.completed") {
+    const session = event.data.object as Stripe.Checkout.Session;
+    const subId = idOf(session.subscription as string | { id: string } | null);
+    const orgIdHint = session.client_reference_id || session.metadata?.orgId;
+    if (subId) {
+      // The live subscription says whether it's paid: a checkout paid by a delayed method stays incomplete until it settles.
+      await syncSubscription(stripe, subId, { orgIdHint, resetUsageAlerts: true });
+    } else {
+      const customerId = idOf(session.customer as string | { id: string } | null);
+      const org = await findOrgForStripe(orgIdHint, customerId, null);
+      if (org && customerId) {
+        const db = await appDb();
+        await db`UPDATE kl_organisations SET stripe_customer_id = coalesce(stripe_customer_id, ${customerId}) WHERE id = ${org.id}`;
+      }
+    }
+  } else if (
+    event.type === "customer.subscription.created" ||
+    event.type === "customer.subscription.updated" ||
+    event.type === "customer.subscription.deleted"
+  ) {
+    const sub = event.data.object as Stripe.Subscription;
+    const outcome = await syncSubscription(stripe, sub.id, { orgIdHint: sub.metadata?.orgId });
+    if (outcome.applied && outcome.ended) await emailSubscriptionEnded(outcome.org);
+  } else if (event.type === "invoice.payment_failed") {
+    const inv = event.data.object as Stripe.Invoice;
+    const subId = invoiceSubscriptionId(inv);
+    if (!subId) return;
+    const outcome = await syncSubscription(stripe, subId);
+    if (outcome.applied && outcome.to === "past_due") await emailPaymentFailed(outcome.org);
+  } else if (event.type === "invoice.paid") {
+    const inv = event.data.object as Stripe.Invoice;
+    const subId = invoiceSubscriptionId(inv);
+    if (!subId) return;
+    await syncSubscription(stripe, subId, { resetUsageAlerts: true });
+  }
 }
 
 export async function handleStripeWebhook(rawBody: string, signature: string | null): Promise<{ received: true; duplicate?: boolean }> {
@@ -327,117 +537,14 @@ export async function handleStripeWebhook(rawBody: string, signature: string | n
     ON CONFLICT (event_id) DO NOTHING RETURNING event_id`;
   if (!inserted.length) return { received: true, duplicate: true };
 
-  if (event.type === "checkout.session.completed") {
-    const session = event.data.object as Stripe.Checkout.Session;
-    const orgIdHint = session.client_reference_id || session.metadata?.orgId;
-    const customerId = typeof session.customer === "string" ? session.customer : session.customer?.id ?? null;
-    const subId = typeof session.subscription === "string" ? session.subscription : session.subscription?.id ?? null;
-    const org = await findOrgForStripe(orgIdHint, customerId, subId);
-    if (org) {
-      const plan = isPaidPlanId(session.metadata?.plan) ? session.metadata.plan : "starter";
-      const currency = isCurrency(session.metadata?.currency || session.currency)
-        ? ((session.metadata?.currency || session.currency) as Currency)
-        : "gbp";
-      let start: Date | null = null;
-      let end: Date | null = null;
-      if (subId) {
-        try {
-          const sub = await stripe.subscriptions.retrieve(subId);
-          ({ start, end } = subscriptionPeriod(sub));
-        } catch {}
-      }
-      await db`
-        UPDATE kl_organisations
-        SET plan = ${plan},
-            billing_status = 'active',
-            currency = ${currency},
-            stripe_customer_id = coalesce(${customerId}, stripe_customer_id),
-            stripe_subscription_id = coalesce(${subId}, stripe_subscription_id),
-            current_period_start = coalesce(${start}, current_period_start, now()),
-            current_period_end = coalesce(${end}, current_period_end),
-            overage_cap_credits = CASE WHEN plan = 'trial' THEN NULL ELSE overage_cap_credits END,
-            usage_alert_period = NULL,
-            usage_alert_level = NULL
-        WHERE id = ${org.id}`;
-      await audit(org.id, null, "billing.subscription_active", plan, { currency });
-    }
-  } else if (event.type === "customer.subscription.created" || event.type === "customer.subscription.updated") {
-    const sub = event.data.object as Stripe.Subscription;
-    const customerId = typeof sub.customer === "string" ? sub.customer : sub.customer?.id ?? null;
-    const org = await findOrgForStripe(sub.metadata?.orgId, customerId, sub.id);
-    if (org) {
-      const { plan, currency } = resolvePlanFromSubscription(sub);
-      const status = mapStripeStatus(sub.status);
-      const { start, end } = subscriptionPeriod(sub);
-      await db`
-        UPDATE kl_organisations
-        SET plan = coalesce(${plan}, plan),
-            currency = coalesce(${currency}, currency),
-            billing_status = ${status},
-            stripe_customer_id = coalesce(${customerId}, stripe_customer_id),
-            stripe_subscription_id = ${sub.id},
-            current_period_start = coalesce(${start}, current_period_start),
-            current_period_end = coalesce(${end}, current_period_end)
-        WHERE id = ${org.id} AND billing_status <> 'complimentary'`;
-      await audit(org.id, null, "billing.subscription_updated", plan ?? org.plan, { status });
-    }
-  } else if (event.type === "customer.subscription.deleted") {
-    const sub = event.data.object as Stripe.Subscription;
-    const customerId = typeof sub.customer === "string" ? sub.customer : sub.customer?.id ?? null;
-    const org = await findOrgForStripe(sub.metadata?.orgId, customerId, sub.id);
-    if (org) {
-      await db`
-        UPDATE kl_organisations
-        SET billing_status = 'canceled', stripe_subscription_id = NULL
-        WHERE id = ${org.id} AND billing_status <> 'complimentary'`;
-      await audit(org.id, null, "billing.subscription_canceled", org.name);
-      await emailOrgOwners(
-        org.id,
-        noticeEmail({
-          orgName: org.name,
-          subject: `${org.name}'s Knowledge Lock subscription has ended`,
-          heading: "Your subscription has ended",
-          lines: [
-            `${org.name} is now read-only. Every locked record you created stays readable, cryptographically verifiable and exportable.`,
-            "New drafts, AI reviews, Jira checks, API and MCP calls are paused until you restart a plan.",
-          ],
-          cta: "Open Billing",
-          url: `${appUrl()}/app/billing`,
-        })
-      );
-    }
-  } else if (event.type === "invoice.payment_failed") {
-    const inv = event.data.object as Stripe.Invoice;
-    const customerId = typeof inv.customer === "string" ? inv.customer : inv.customer?.id ?? null;
-    const org = await findOrgForStripe(null, customerId, null);
-    if (org) {
-      await db`UPDATE kl_organisations SET billing_status = 'past_due' WHERE id = ${org.id} AND billing_status <> 'complimentary'`;
-      await audit(org.id, null, "billing.payment_failed", org.name);
-      await emailOrgOwners(
-        org.id,
-        noticeEmail({
-          orgName: org.name,
-          subject: `Action needed: payment failed for ${org.name}`,
-          heading: "Payment couldn't be collected",
-          lines: [
-            `Stripe couldn't collect the latest invoice for ${org.name} on Knowledge Lock.`,
-            "Update your payment method on the Billing page so your team's reviews, API and integrations stay uninterrupted.",
-          ],
-          cta: "Update payment method",
-          url: `${appUrl()}/app/billing`,
-        })
-      );
-    }
-  } else if (event.type === "invoice.paid") {
-    const inv = event.data.object as Stripe.Invoice;
-    const customerId = typeof inv.customer === "string" ? inv.customer : inv.customer?.id ?? null;
-    const org = await findOrgForStripe(null, customerId, null);
-    if (org) {
-      await db`
-        UPDATE kl_organisations
-        SET billing_status = 'active', usage_alert_period = NULL, usage_alert_level = NULL
-        WHERE id = ${org.id} AND billing_status IN ('past_due', 'active')`;
-    }
+  try {
+    await processStripeEvent(stripe, event);
+  } catch (err) {
+    // Forget the event so Stripe's retry processes it again instead of being skipped as a duplicate.
+    await db`DELETE FROM kl_stripe_events WHERE event_id = ${event.id}`.catch((e) =>
+      console.error("[knowledge-lock] couldn't release Stripe event for retry", event.id, e)
+    );
+    throw err;
   }
 
   return { received: true };

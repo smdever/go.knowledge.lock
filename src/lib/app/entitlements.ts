@@ -29,6 +29,8 @@ export interface OrgBilling {
   stripeSubscriptionId: string | null;
   currentPeriodStart: Date | null;
   currentPeriodEnd: Date | null;
+  /** When the latest payment first failed, while billing status is past_due. */
+  pastDueSince: Date | null;
   overageCapCredits: number | null;
   customLimits: CustomLimits | null;
   closing: { by: string; deleteAfter: Date } | null;
@@ -66,6 +68,7 @@ export async function getOrgBilling(orgId: string): Promise<OrgBilling | null> {
     stripeSubscriptionId: string | null;
     currentPeriodStart: Date | null;
     currentPeriodEnd: Date | null;
+    pastDueSince: Date | null;
     overageCapCredits: number | null;
     customLimits: CustomLimits | null;
     closingBy: string | null;
@@ -74,7 +77,7 @@ export async function getOrgBilling(orgId: string): Promise<OrgBilling | null> {
     SELECT id AS "orgId", name AS "orgName", plan, billing_status AS "billingStatus", currency,
            trial_ends_at AS "trialEndsAt", stripe_customer_id AS "stripeCustomerId",
            stripe_subscription_id AS "stripeSubscriptionId", current_period_start AS "currentPeriodStart",
-           current_period_end AS "currentPeriodEnd", overage_cap_credits AS "overageCapCredits",
+           current_period_end AS "currentPeriodEnd", past_due_since AS "pastDueSince", overage_cap_credits AS "overageCapCredits",
            custom_limits AS "customLimits", closing_by_name AS "closingBy", delete_after AS "deleteAfter"
     FROM kl_organisations WHERE id = ${orgId}`;
   if (!row) return null;
@@ -89,6 +92,7 @@ export async function getOrgBilling(orgId: string): Promise<OrgBilling | null> {
     stripeSubscriptionId: row.stripeSubscriptionId,
     currentPeriodStart: row.currentPeriodStart,
     currentPeriodEnd: row.currentPeriodEnd,
+    pastDueSince: row.pastDueSince,
     overageCapCredits: row.overageCapCredits,
     customLimits: row.customLimits,
     closing: row.deleteAfter ? { by: row.closingBy ?? "", deleteAfter: row.deleteAfter } : null,

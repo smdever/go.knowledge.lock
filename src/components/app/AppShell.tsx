@@ -4,7 +4,7 @@ import { signOut, switchOrg } from "@/app/app/actions";
 import type { AppContext } from "@/lib/app/context";
 import { ROLE_LABEL } from "@/lib/app/roles";
 import { longDate } from "@/lib/app/orgs";
-import { checkBillingWritable, trialDaysLeft } from "@/lib/app/plans";
+import { checkBillingWritable, pastDueGraceEndsAt, trialDaysLeft } from "@/lib/app/plans";
 import AppNav, { type NavGroup, type NavLink } from "./AppNav";
 
 const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL || "https://guidedorchestration.com";
@@ -147,7 +147,14 @@ export default function AppShell({ ctx, children }: { ctx: AppContext; children:
           <p className="mx-auto flex max-w-6xl flex-wrap items-center gap-x-2 gap-y-1 px-4 py-2.5 text-sm sm:px-6">
             <AlertTriangle className="h-4 w-4 shrink-0 text-warn" />
             <span className="font-semibold text-warn">Payment couldn&apos;t be collected.</span>
-            <span className="text-ink/80">Update your payment method so reviews and integrations keep running.</span>
+            <span className="text-ink/80">
+              {(() => {
+                const graceEnds = pastDueGraceEndsAt(ctx.current);
+                return graceEnds
+                  ? `Everything keeps working until ${longDate(graceEnds)}. Update your payment method before then so reviews and integrations keep running.`
+                  : "Update your payment method so reviews and integrations keep running.";
+              })()}
+            </span>
             {owner ? (
               <Link href="/app/billing" className="font-semibold text-steel underline hover:text-ink">
                 Open Billing

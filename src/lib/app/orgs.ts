@@ -81,6 +81,8 @@ export interface Membership {
   currency: Currency;
   trialEndsAt: Date | null;
   currentPeriodEnd: Date | null;
+  /** When the latest payment first failed, while billing status is past_due. */
+  pastDueSince: Date | null;
   /** Set while an owner's request to close the organisation is waiting out its grace period. */
   closing: { by: string; deleteAfter: Date } | null;
 }
@@ -97,6 +99,7 @@ export async function listMemberships(userId: string): Promise<Membership[]> {
       currency: string;
       trialEndsAt: Date | null;
       currentPeriodEnd: Date | null;
+      pastDueSince: Date | null;
       closingBy: string | null;
       deleteAfter: Date | null;
     }[]
@@ -104,7 +107,7 @@ export async function listMemberships(userId: string): Promise<Membership[]> {
     SELECT m.org_id AS "orgId", o.name AS "orgName", m.role,
            o.plan, o.billing_status AS "billingStatus", o.currency,
            o.trial_ends_at AS "trialEndsAt", o.current_period_end AS "currentPeriodEnd",
-           o.closing_by_name AS "closingBy", o.delete_after AS "deleteAfter"
+           o.past_due_since AS "pastDueSince", o.closing_by_name AS "closingBy", o.delete_after AS "deleteAfter"
     FROM kl_members m JOIN kl_organisations o ON o.id = m.org_id
     WHERE m.user_id = ${userId} ORDER BY o.name`;
   return rows.map(({ closingBy, deleteAfter, plan, billingStatus, currency, ...m }) => ({
